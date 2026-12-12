@@ -19,3 +19,7 @@ Um `EditorReels.exe` (PyInstaller, uma pasta) que roda em Windows sem Python ins
 
 ## Pronto quando
 `build\build.bat` gera `build\dist\EditorReels\EditorReels.exe`, que abre a janela num Windows sem Python. Anote o tamanho final no fim deste arquivo.
+
+## Resultado
+- Pasta `build\dist\EditorReels\`: **798,2 MB** no total (`EditorReels.exe`: 6,38 MB; runtime Python/PySide6/OpenCV/wordfreq/winrt: ~374,5 MB; `ffmpeg.exe` + `ffprobe.exe` full build copiados do PATH: 423,7 MB — menor se usar o build *essentials* do gyan.dev).
+- Executável validado abrindo sem erros no Windows.
