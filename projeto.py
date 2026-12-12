@@ -78,6 +78,7 @@ def job_from_dict(d: dict, base: Path) -> core.Job:
 def salvar(path: str | Path, jobs: list[core.Job], extras: list[dict] | None = None, info: dict | None = None) -> None:
     """Grava o projeto. `extras[i]` vai junto do Reels i (ex.: notas da revisão)."""
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     base = path.parent
     data = {
         "formato": FORMATO,

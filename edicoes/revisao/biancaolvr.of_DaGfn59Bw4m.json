@@ -1,0 +1,18 @@
+{
+  "boxes": [
+    [
+      40,
+      762,
+      680,
+      899
+    ],
+    [
+      280,
+      935,
+      440,
+      1070
+    ]
+  ],
+  "phrase": "Diz pra mim\nQual você prefere?\n\n1-👌🏻\n2-🐸",
+  "notas": "adicionada caixa e texto \"1-👌🏻\\n2-🐸\" abaixo da frase que faltou no OCR"
+}

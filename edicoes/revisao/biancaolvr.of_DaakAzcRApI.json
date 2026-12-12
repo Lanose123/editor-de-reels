@@ -1,0 +1,18 @@
+{
+  "boxes": [
+    [
+      38,
+      713,
+      682,
+      836
+    ],
+    [
+      290,
+      910,
+      430,
+      985
+    ]
+  ],
+  "phrase": "\"Ela tem cara de quem\ntem nojinho\"\n\nEu:",
+  "notas": "adicionada caixa e texto \"Eu:\" abaixo da frase que faltou no OCR"
+}

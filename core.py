@@ -1213,6 +1213,33 @@ def _fit_font_size(cap_px: float) -> int:
     return max(8, int(round(probe_size * cap_px / cap100)))
 
 
+def _emoji_clusters(seg: str) -> list[str]:
+    """Agrupa sequências de emoji (modificador de tom de pele, VS16, ZWJ) em clusters."""
+    clusters: list[str] = []
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        o = ord(ch)
+        if o in (0xFE0F, 0x200D):
+            i += 1
+            continue
+        cur = ch
+        i += 1
+        while i < n:
+            no = ord(seg[i])
+            if no == 0xFE0F or 0x1F3FB <= no <= 0x1F3FF or no == 0x20E3:
+                cur += seg[i]
+                i += 1
+            elif no == 0x200D and i + 1 < n:
+                cur += seg[i] + seg[i + 1]
+                i += 2
+            else:
+                break
+        clusters.append(cur)
+    return clusters
+
+
 def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray | None:
     """Camada BGRA com a frase editada, no lugar, tamanho e estilo da frase original."""
     txt = settings.phrase.strip("\n")
@@ -1238,13 +1265,23 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
         pool = [dict(it) for it in (lay.get("emoji_imgs") or [])]
         r, g, b = (tuple(lay.get("color") or settings.key_color) + (255, 255, 255))[:3]
         stroke = max(2, int(round(lay["cap"] * 0.13))) if lay.get("outline") else 0
-        for k, line in enumerate(block.split("\n")):
-            base_y = lay["top"] + lay["cap"] + k * lay["pitch"]
+        lines = block.split("\n")
+        top = float(lay["top"])
+        total_h = (len(lines) - 1) * float(lay["pitch"]) + float(lay["cap"])
+        box = lay.get("box")
+        if box and len(box) >= 4:
+            by0, by1 = float(box[1]), float(box[3])
+            if top + total_h > by1 + float(lay["cap"]) * 0.5:
+                top = by0 + max(0.0, ((by1 - by0) - total_h) / 2.0)
+        if top + total_h > h - 12:
+            top = max(12.0, h - 12.0 - total_h)
+        for k, line in enumerate(lines):
+            base_y = top + lay["cap"] + k * lay["pitch"]
             segs = _segments(line)
             widths = []
             for seg, is_e in segs:
                 if is_e and (efont is not None or pool):
-                    widths.append(sum(size * 1.15 for c in seg if ord(c) not in (0xFE0F, 0x200D)))
+                    widths.append(len(_emoji_clusters(seg)) * size * 1.15)
                 else:
                     widths.append(draw.textlength(seg, font=font))
             x = lay["cx"] - sum(widths) / 2.0
@@ -1280,24 +1317,64 @@ def _emoji_key(e: str) -> str:
     return "".join(c for c in e if ord(c) not in (0xFE0F, 0x200D))
 
 
+def _emoji_base_key(e: str) -> str:
+    return "".join(c for c in e if ord(c) not in (0xFE0F, 0x200D) and not (0x1F3FB <= ord(c) <= 0x1F3FF))
+
+
 def _original_emoji(pool: list | None, ch: str) -> Image.Image | None:
     """Tira da lista o recorte do emoji original (do vídeo) igual a este, se houver."""
     if not pool:
         return None
     key = _emoji_key(ch)
-    for item in pool:
-        if not item.get("_used") and item.get("e") == key:
-            item["_used"] = True
-            try:
-                raw = np.frombuffer(base64.b64decode(item["png"]), np.uint8)
-                bgra = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
-                if bgra is None or bgra.ndim != 3 or bgra.shape[2] != 4:
+    base_key = _emoji_base_key(ch)
+    for target in (key, base_key):
+        for item in pool:
+            item_e = item.get("e", "")
+            if not item.get("_used") and (item_e == target or _emoji_base_key(item_e) == target):
+                item["_used"] = True
+                try:
+                    raw = np.frombuffer(base64.b64decode(item["png"]), np.uint8)
+                    bgra = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+                    if bgra is None or bgra.ndim != 3 or bgra.shape[2] != 4:
+                        return None
+                    im = Image.fromarray(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGBA))
+                    bb = im.getbbox()
+                    return im.crop(bb) if bb else None
+                except Exception:
                     return None
-                im = Image.fromarray(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGBA))
-                bb = im.getbbox()
-                return im.crop(bb) if bb else None
-            except Exception:
-                return None
+    return None
+
+
+_EMOJI_FALLBACK = {"🫢": "😱", "🥹": "🥺", "🫣": "🙈", "🫠": "😅", "🫡": "👍", "🫶": "❤️", "🫦": "👄"}
+
+
+def _render_sys_emoji(cluster: str, efont) -> Image.Image | None:
+    from PIL import features
+
+    candidates = [cluster]
+    base = _emoji_base_key(cluster)
+    if not features.check("raqm") and base != cluster:
+        candidates = [base]
+    elif base != cluster:
+        candidates.append(base)
+    fb = _EMOJI_FALLBACK.get(base)
+    if fb:
+        candidates.append(fb)
+    for cand in candidates:
+        try:
+            tmp = Image.new("RGBA", (int(efont.size * 1.6), int(efont.size * 1.6)), (0, 0, 0, 0))
+            ImageDraw.Draw(tmp).text((0, 0), cand, font=efont, embedded_color=True)
+            bb = tmp.getbbox()
+            if not bb:
+                continue
+            crop = tmp.crop(bb)
+            arr = np.asarray(crop)
+            # Se a fonte não tem o glifo colorido (desenhou caixa tofu monocromática), tenta fallback
+            if cand != candidates[-1] and int(arr[:, :, :3].ptp(axis=2).max()) == 0:
+                continue
+            return crop
+        except Exception:
+            continue
     return None
 
 
@@ -1305,27 +1382,20 @@ def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size
                 pool: list | None = None) -> None:
     """Desenha emojis do tamanho da letra. Se o mesmo emoji estava no Reels original,
     cola o recorte dele (desenho do iPhone); senão usa a fonte do sistema."""
-    for ch in seg:
-        if ord(ch) in (0xFE0F, 0x200D):
-            continue
-        orig = _original_emoji(pool, ch)
+    for cluster in _emoji_clusters(seg):
+        orig = _original_emoji(pool, cluster)
         if orig is not None:
             target = int(size * 1.05)
             orig = orig.resize((max(1, int(orig.width * target / max(1, orig.height))), target), Image.LANCZOS)
             img.alpha_composite(orig, (int(x), int(base_y - target * 0.88)))
             x += size * 1.15
             continue
-        try:
-            tmp = Image.new("RGBA", (int(efont.size * 1.4), int(efont.size * 1.4)), (0, 0, 0, 0))
-            ImageDraw.Draw(tmp).text((0, 0), ch, font=efont, embedded_color=True)
-            bb = tmp.getbbox()
-            if bb:
-                tmp = tmp.crop(bb)
+        if efont is not None:
+            crop = _render_sys_emoji(cluster, efont)
+            if crop is not None:
                 target = int(size * 1.05)
-                tmp = tmp.resize((max(1, int(tmp.width * target / max(1, tmp.height))), target), Image.LANCZOS)
-                img.alpha_composite(tmp, (int(x), int(base_y - target * 0.88)))
-        except Exception:
-            pass
+                crop = crop.resize((max(1, int(crop.width * target / max(1, crop.height))), target), Image.LANCZOS)
+                img.alpha_composite(crop, (int(x), int(base_y - target * 0.88)))
         x += size * 1.15
 
 
