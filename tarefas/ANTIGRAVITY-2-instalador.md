@@ -1,0 +1,21 @@
+# Tarefa 2: gerar o .exe e o instalador
+
+## Objetivo
+Um `EditorReels.exe` (PyInstaller, uma pasta) que roda em Windows sem Python instalado, com ffmpeg junto.
+
+## Pode criar/editar
+- `build/` (pasta nova): `build/EditorReels.spec`, `build/build.bat`, `build/instalador.iss` (Inno Setup, opcional)
+- `start.bat`
+- `.gitignore` (só para ignorar `build/dist/` e `build/work/`)
+
+**Não edite** `core.py`, `app.py`, `ocr.py`, `emojis.py`, `projeto.py`, `processar.py`.
+
+## Detalhes
+- Ponto de entrada: `app.py`.
+- Incluir: PySide6, opencv-python, numpy, Pillow, pacotes `winrt-*` do requirements e `wordfreq` (ele tem dados em `wordfreq/data`, use `collect_data_files('wordfreq')`).
+- ffmpeg/ffprobe: o `core.py` procura no PATH e ao lado do executável. Baixe o build "essentials" do gyan.dev no `build.bat` (ou peça a pasta ao usuário) e copie `ffmpeg.exe`/`ffprobe.exe` para `dist/EditorReels/`.
+- O app abre arquivos `.reelsproj` (projeto de edição). Associe a extensão `.reelsproj` ao exe no instalador Inno (opcional).
+- `start.bat`: criar venv `.venv` se não existir, instalar requirements e rodar `python app.py`.
+
+## Pronto quando
+`build\build.bat` gera `build\dist\EditorReels\EditorReels.exe`, que abre a janela num Windows sem Python. Anote o tamanho final no fim deste arquivo.
