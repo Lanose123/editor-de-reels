@@ -1226,14 +1226,18 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
                         draw.text((x, base_y), seg, font=font, anchor="ls", fill=(r, g, b, 255),
                                   stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
                     else:
-                        off = max(1, int(round(lay["cap"] * 0.06)))
-                        sdraw.text((x + off, base_y + off), seg, font=font, anchor="ls", fill=(0, 0, 0, 150))
+                        # sombra (estilo "clássico" do Reels): forte o bastante pra ler em fundo claro
+                        off = max(2, int(round(lay["cap"] * 0.08)))
+                        thin = max(1, int(round(lay["cap"] * 0.05)))
+                        sdraw.text((x, base_y), seg, font=font, anchor="ls", fill=(0, 0, 0, 170),
+                                   stroke_width=thin, stroke_fill=(0, 0, 0, 170))
+                        sdraw.text((x + off, base_y + off), seg, font=font, anchor="ls", fill=(0, 0, 0, 230))
                         draw.text((x, base_y), seg, font=font, anchor="ls", fill=(r, g, b, 255))
                 x += sw
     arr = np.asarray(img).copy()
     sh = np.asarray(shadow)
     if sh[:, :, 3].any():
-        sh = cv2.GaussianBlur(sh, (0, 0), 1.5)
+        sh = cv2.GaussianBlur(sh, (0, 0), 1.0)
         a_t = arr[:, :, 3:4].astype(np.float32) / 255.0
         a_s = sh[:, :, 3:4].astype(np.float32) / 255.0
         out_a = a_t + a_s * (1 - a_t)
