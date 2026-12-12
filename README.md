@@ -25,9 +25,10 @@ idioma). Se não houver OCR, o app tenta o Tesseract, se estiver instalado; sen�
 digitar a frase.
 
 ## Emojis
-Os emojis da frase original são reconhecidos e o mais parecido entra no texto, inclusive
-entre palavras e no fim da linha. O desenho dos emojis do Windows é diferente do
-iPhone, então confira na caixa: o botão **😀 Emojis** insere qualquer um no cursor.
+Os emojis da frase original são reconhecidos e entram no texto, inclusive entre palavras
+e no fim da linha. Na reescrita, o emoji que veio do Reels é **recortado do vídeo
+original e colado** (fica com o desenho do iPhone, igual ao original). Emoji novo,
+digitado ou escolhido no botão **😀 Emojis**, usa a fonte de emojis do sistema.
 
 ## Detecção da frase
 - Letras claras com contorno ou sombra escura, organizadas em linhas.

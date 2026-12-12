@@ -1,6 +1,7 @@
 """Editor de Reels em massa — lógica de processamento (vídeo, imagem e metadados)."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -1167,8 +1168,19 @@ def _insert_emojis(roi: np.ndarray, alpha: np.ndarray, origin: tuple[int, int], 
         ex0, ex1 = ox + x, ox + x + w
         lx0, lx1 = line_x[k] if k < len(line_x) else (ex0, ex1)
         found.append((k, (ex0 + ex1) / 2.0, m[0], ex0 - lx0, lx1 - ex1))
+        # guarda o emoji ORIGINAL (desenho do iPhone) pra colar na reescrita no lugar
+        # do desenho do Windows
+        soft = cv2.GaussianBlur(cv2.erode(a, np.ones((2, 2), np.uint8), anchor=(0, 0)), (3, 3), 0)
+        rgba = np.dstack([crop, soft]).astype(np.uint8)
+        ok, buf = cv2.imencode(".png", cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA))
+        if ok:
+            lay.setdefault("emoji_imgs", []).append(
+                {"e": _emoji_key(m[0]), "png": base64.b64encode(buf.tobytes()).decode("ascii")}
+            )
     out = list(lines)
-    for k, cx, e, _, _ in sorted(found, key=lambda f: -f[1]):  # da direita p/ esquerda
+    mfont = _font(int(lay.get("size") or _fit_font_size(cap)))
+    meas = ImageDraw.Draw(Image.new("L", (1, 1)))
+    for k, cx, e, left_px, right_px in sorted(found, key=lambda f: -f[1]):  # da direita p/ esquerda
         line = out[k]
         x0l, x1l = line_x[k] if k < len(line_x) else (cx, cx)
         if cx >= x1l - cap * 0.2 or not line:
@@ -1176,11 +1188,13 @@ def _insert_emojis(roi: np.ndarray, alpha: np.ndarray, origin: tuple[int, int], 
         elif cx <= x0l + cap * 0.2:
             out[k] = e + " " + line
         else:
-            f = (cx - x0l) / max(1.0, x1l - x0l)
+            # fração do texto que fica à esquerda do emoji (sem contar a largura dele)
+            f = left_px / max(1.0, left_px + right_px)
             pos = int(round(f * len(line)))
             spaces = [i for i, ch in enumerate(line) if ch == " "]
             if spaces:
-                pos = min(spaces, key=lambda i: abs(i - pos))
+                total = max(1.0, meas.textlength(line.replace(" ", ""), font=mfont))
+                pos = min(spaces, key=lambda i: abs(meas.textlength(line[:i].replace(" ", ""), font=mfont) / total - f))
                 out[k] = line[:pos] + " " + e + line[pos:]
             else:
                 out[k] = line[:pos] + e + line[pos:]
@@ -1221,6 +1235,7 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
         size = int(lay.get("size") or _fit_font_size(lay["cap"]))
         font = _font(size)
         efont = _emoji_font(size)
+        pool = [dict(it) for it in (lay.get("emoji_imgs") or [])]
         r, g, b = (tuple(lay.get("color") or settings.key_color) + (255, 255, 255))[:3]
         stroke = max(2, int(round(lay["cap"] * 0.13))) if lay.get("outline") else 0
         for k, line in enumerate(block.split("\n")):
@@ -1228,14 +1243,14 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
             segs = _segments(line)
             widths = []
             for seg, is_e in segs:
-                if is_e and efont is not None:
+                if is_e and (efont is not None or pool):
                     widths.append(sum(size * 1.15 for c in seg if ord(c) not in (0xFE0F, 0x200D)))
                 else:
                     widths.append(draw.textlength(seg, font=font))
             x = lay["cx"] - sum(widths) / 2.0
             for (seg, is_e), sw in zip(segs, widths):
-                if is_e and efont is not None:
-                    _draw_emoji(img, seg, efont, x, base_y, size)
+                if is_e and (efont is not None or pool):
+                    _draw_emoji(img, seg, efont, x, base_y, size, pool)
                 else:
                     if stroke:
                         draw.text((x, base_y), seg, font=font, anchor="ls", fill=(r, g, b, 255),
@@ -1261,10 +1276,44 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
     return cv2.cvtColor(arr, cv2.COLOR_RGBA2BGRA)
 
 
-def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size: int) -> None:
-    """Desenha emojis coloridos (Segoe UI Emoji no Windows) do tamanho da letra."""
+def _emoji_key(e: str) -> str:
+    return "".join(c for c in e if ord(c) not in (0xFE0F, 0x200D))
+
+
+def _original_emoji(pool: list | None, ch: str) -> Image.Image | None:
+    """Tira da lista o recorte do emoji original (do vídeo) igual a este, se houver."""
+    if not pool:
+        return None
+    key = _emoji_key(ch)
+    for item in pool:
+        if not item.get("_used") and item.get("e") == key:
+            item["_used"] = True
+            try:
+                raw = np.frombuffer(base64.b64decode(item["png"]), np.uint8)
+                bgra = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
+                if bgra is None or bgra.ndim != 3 or bgra.shape[2] != 4:
+                    return None
+                im = Image.fromarray(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGBA))
+                bb = im.getbbox()
+                return im.crop(bb) if bb else None
+            except Exception:
+                return None
+    return None
+
+
+def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size: int,
+                pool: list | None = None) -> None:
+    """Desenha emojis do tamanho da letra. Se o mesmo emoji estava no Reels original,
+    cola o recorte dele (desenho do iPhone); senão usa a fonte do sistema."""
     for ch in seg:
         if ord(ch) in (0xFE0F, 0x200D):
+            continue
+        orig = _original_emoji(pool, ch)
+        if orig is not None:
+            target = int(size * 1.05)
+            orig = orig.resize((max(1, int(orig.width * target / max(1, orig.height))), target), Image.LANCZOS)
+            img.alpha_composite(orig, (int(x), int(base_y - target * 0.88)))
+            x += size * 1.15
             continue
         try:
             tmp = Image.new("RGBA", (int(efont.size * 1.4), int(efont.size * 1.4)), (0, 0, 0, 0))
