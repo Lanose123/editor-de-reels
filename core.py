@@ -1035,8 +1035,9 @@ def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, lis
         lay["size"] = size
         lines = _insert_emojis(roi, alpha, (x0, y0), lay, lines, settings)
         # caixa que não tem nenhuma palavra (lixo do cenário que parecia letra): ignora
-        if not any(re.search(r"[0-9A-Za-zÀ-ÿ]{2}", ln) or any(_is_emoji(c) for c in ln) for ln in lines):
-            continue
+        wordy = [bool(re.search(r"[0-9A-Za-zÀ-ÿ]{2}", ln) or any(_is_emoji(c) for c in ln)) for ln in lines]
+        if not lines or sum(wordy) * 2 < len(wordy):
+            continue  # maioria das linhas sem palavra: rabisco do cenário, não frase
         lay["box"] = [int(v) for v in box[:4]]
         texts.append("\n".join(lines))
         layouts.append(lay)

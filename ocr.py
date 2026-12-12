@@ -12,6 +12,7 @@ ampliadas — sem foto, roupa ou contorno atrapalhando.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -136,7 +137,30 @@ def read_lines(gray: np.ndarray) -> list[str]:
     return []
 
 
+# Palavras que o OCR costuma ler sem acento e que sem acento não existem em português.
+_ACCENTS = {
+    "voce": "você", "voces": "vocês", "nao": "não", "ne": "né", "so": "só", "ja": "já",
+    "tambem": "também", "entao": "então", "ate": "até", "mae": "mãe",
+    "tao": "tão", "voçe": "você", "porem": "porém", "alguem": "alguém", "ninguem": "ninguém",
+    "sao": "são", "estao": "estão", "vao": "vão", "irmao": "irmão", "coracao": "coração",
+}
+
+
+def _fix_word(m: re.Match) -> str:
+    w = m.group(0)
+    low = w.lower()
+    rep = _ACCENTS.get(low)
+    if not rep:
+        return w
+    if w.isupper() and len(w) > 1:
+        return rep.upper()
+    if w[0].isupper():
+        return rep[0].upper() + rep[1:]
+    return rep
+
+
 def _tidy(s: str) -> str:
     s = " ".join(s.split())
     # aspas tipográficas que o OCR costuma trocar
-    return s.replace("''", '"').replace("``", '"')
+    s = s.replace("''", '"').replace("``", '"')
+    return re.sub(r"[A-Za-zÀ-ÿ]+", _fix_word, s)
