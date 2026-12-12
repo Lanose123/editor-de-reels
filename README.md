@@ -15,7 +15,7 @@ python app.py
 
 ## Frase copiada (OCR) e edição
 No modo **Copiar a frase do Reels original**, o app lê a frase do vídeo e mostra o texto
-numa caixa editável. Corrija o que precisar (emojis: `Win + .`) e ela é escrita de novo na
+numa caixa editável. Corrija o que precisar (botão **😀 Emojis** ou `Win + .`) e ela é escrita de novo na
 foto nova, no mesmo lugar, tamanho e estilo. Desmarque "Reescrever com este texto" para
 recortar as letras do quadro original como antes.
 
@@ -23,3 +23,17 @@ O OCR usa o reconhecimento nativo do Windows 10/11 (pacotes `winrt-*` do require
 Para ler acentos, tenha o idioma Português instalado no Windows (Configurações → Hora e
 idioma). Se não houver OCR, o app tenta o Tesseract, se estiver instalado; senão é só
 digitar a frase.
+
+## Emojis
+Os emojis da frase original são reconhecidos e o mais parecido entra no texto, inclusive
+entre palavras e no fim da linha. O desenho dos emojis do Windows é diferente do
+iPhone, então confira na caixa: o botão **😀 Emojis** insere qualquer um no cursor.
+
+## Detecção da frase
+- Letras claras com contorno ou sombra escura, organizadas em linhas.
+- Letras encostadas em fundo claro (roupa branca, parede) são separadas do fundo pelo tom.
+- Estampas, folhas e rabiscos do cenário são descartados. Caixas em que o OCR não lê nenhuma
+  palavra saem sozinhas.
+- Para print ou foto por cima do vídeo, use **Marcar imagem**, que copia a área inteira.
+- Para remover um vídeo ou foto, selecione e use **Remover**, a tecla Delete ou o botão
+  direito. Ctrl/Shift+clique seleciona vários.
