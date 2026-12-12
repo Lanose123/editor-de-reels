@@ -682,6 +682,7 @@ def _box_alpha(
     rh, rw = core.shape
     n, lab, st, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
     freed: set[int] = set()  # letras soltas de um fundo claro (já conferidas)
+    bright_t = None  # tom que separa letras de um fundo claro, quando há
     # Fundo claro encostado nas letras (roupa branca, parede): só as manchas grandes
     # demais / cortadas pela borda são "descascadas"; as letras que estavam grudadas
     # nelas se soltam e voltam. As letras já separadas não são mexidas.
@@ -711,27 +712,39 @@ def _box_alpha(
                     t = _otsu(vals)
                     letter_lvl = float(np.median(mnc[np.isin(lab, ok_ids)]))
                     if t < letter_lvl - 6:
-                        bright = (blob & (mnc > t)).astype(np.uint8)
-                        bright = _open2(bright)
-                        blob = cv2.dilate(bright, np.ones((3, 3), np.uint8)) & blob
-                pieces = _strip_wide(blob, half * 1.5 + 1)
-                pn, pl, ps, _ = cv2.connectedComponentsWithStats(pieces, connectivity=8)
+                        bright_t = t
+                        t2 = (t + letter_lvl) / 2.0
+                        bright = _open2((blob & (mnc > t2)).astype(np.uint8))
+                        mid = (blob & (mnc > t)).astype(np.uint8)
+                        blob = cv2.dilate(bright, np.ones((3, 3), np.uint8)) & mid
+                        blob = cv2.dilate(blob, np.ones((3, 3), np.uint8)) & mid
                 gray0 = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
                 keep = np.zeros_like(core)
-                for j in range(1, pn):
-                    x, y, w, h, a = (int(v) for v in ps[j])
-                    if x == 0 or y == 0 or x + w >= rw or y + h >= rh:
-                        continue
-                    fill = a / float(w * h)
-                    wide_ok = w <= 2.5 * lh0 or (w <= 9 * lh0 and 0.15 <= fill <= 0.75)  # letras grudadas
-                    if not (0.55 * lh0 <= h <= 2.0 * lh0 and wide_ok and a >= 0.3 * med_a):
-                        continue
-                    # precisa ter um pouco de sombra/contorno escuro em volta (letra, não tecido)
-                    pm = (pl[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3] == j).astype(np.uint8)
-                    ring = cv2.dilate(pm, np.ones((5, 5), np.uint8)) & (1 - pm)
-                    g = gray0[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3]
-                    if ring.sum() and float((g[ring > 0] < 110).mean()) >= 0.12:
-                        keep[pl == j] = 1
+                rest = blob
+                # descasca em etapas: o que ainda ficou grudado no fundo (ou na borda)
+                # é descascado de novo com um corte mais fino
+                for mult in (1.5, 1.15, 0.85):
+                    pieces = _strip_wide(rest, half * mult + 1)
+                    pn, pl, ps, _ = cv2.connectedComponentsWithStats(pieces, connectivity=8)
+                    rest = np.zeros_like(core)
+                    for j in range(1, pn):
+                        x, y, w, h, a = (int(v) for v in ps[j])
+                        fill = a / float(w * h)
+                        wide_ok = w <= 2.5 * lh0 or (w <= 9 * lh0 and 0.15 <= fill <= 0.75)  # letras grudadas
+                        on_edge = x == 0 or y == 0 or x + w >= rw or y + h >= rh
+                        if on_edge or h > 2.0 * lh0 or not wide_ok:
+                            rest[pl == j] = 1  # tenta de novo na próxima etapa
+                            continue
+                        if not (0.55 * lh0 <= h and a >= 0.3 * med_a):
+                            continue
+                        # precisa ter um pouco de sombra/contorno escuro em volta (letra, não tecido)
+                        pm = (pl[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3] == j).astype(np.uint8)
+                        ring = cv2.dilate(pm, np.ones((5, 5), np.uint8)) & (1 - pm)
+                        g = gray0[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3]
+                        if ring.sum() and float((g[ring > 0] < 110).mean()) >= 0.12:
+                            keep[pl == j] = 1
+                    if not rest.any():
+                        break
                 core = (core & (1 - np.isin(lab, big_ids).astype(np.uint8))) | keep
                 n, lab, st, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
                 freed = set(int(v) for v in np.unique(lab[keep > 0]) if v)
@@ -750,6 +763,12 @@ def _box_alpha(
         or (lh > 0 and st[i, 3] > lh * 2.2)
         or (lh > 0 and st[i, 2] > lh * 2.5 and i not in freed)  # mancha larga demais para uma letra
     ]
+    if bright_t is not None:
+        # com fundo claro na caixa, mancha menos branca que as letras é tecido/parede
+        mnc_all = roi_bgr.min(axis=2)
+        for i in range(1, n):
+            if st[i, 4] >= 8 and float(np.median(mnc_all[lab == i])) <= bright_t:
+                bad.append(i)
     # Igual ao detector: só é letra o que tem borda escura (contorno/sombra) em volta.
     # Pedaços de roupa branca, parede ou reflexo dentro da caixa não passam.
     gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
@@ -795,6 +814,9 @@ def _box_alpha(
         # linha de texto = várias letras na mesma altura (e não 3-4 letrinhas de estampa
         # perto de uma linha com muitas letras)
         band = cnt >= max(min(3, len(real)), 0.25 * float(cnt.max()))
+        strict = band.copy()
+        tp = max(1, int(round(lh * 0.3)))  # descendentes (g, p, q) passam um pouco da faixa
+        tight = cv2.dilate(band.astype(np.uint8)[:, None], np.ones((2 * tp + 1, 1), np.uint8))[:, 0] > 0
         pad = max(2, int(round(lh * 0.5)))  # acentos e pingos ficam um pouco acima
         band = cv2.dilate(band.astype(np.uint8)[:, None], np.ones((2 * pad + 1, 1), np.uint8))[:, 0] > 0
         for i in range(1, n):
@@ -802,8 +824,15 @@ def _box_alpha(
                 continue
             y, h, a = int(st[i, 1]), int(st[i, 3]), float(st[i, 4])
             if i in freed:
-                if not band[min(rh - 1, y + h // 2)]:
+                # pedaço solto do fundo: precisa estar no meio da linha e ter tamanho de letra
+                if not strict[min(rh - 1, y + h // 2)] or a < 0.3 * med_area:
                     bad.append(i)
+                else:
+                    # o que sobrou do fundo grudado acima/abaixo da linha sai
+                    outside = ~tight[y : y + h]
+                    if outside.any():
+                        sub = lab[y : y + h] == i
+                        core[y : y + h][sub & outside[:, None]] = 0
             elif not band[y : y + h].any() or a > med_area * 3.5:
                 bad.append(i)
     else:
