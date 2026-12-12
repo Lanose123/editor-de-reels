@@ -74,7 +74,7 @@ def aplicar_revisao(job: core.Job, rev: dict) -> None:
     for k in ("cut", "fit", "pos_y", "kenburns", "photo"):
         if k in rev:
             setattr(job, k, rev[k])
-    for k in ("phrase", "rewrite", "mode", "key_color", "tolerance", "outline"):
+    for k in ("phrase", "rewrite", "mode", "key_color", "tolerance", "outline", "font_scale"):
         if k in rev:
             setattr(ts, k, tuple(rev[k]) if k == "key_color" else rev[k])
 

@@ -242,6 +242,7 @@ class TextSettings:
     # Modo 'copy' com reescrita: a frase lida do Reels (OCR), editável pelo usuário, é
     # escrita de novo na foto nova no mesmo lugar/tamanho/estilo do original.
     rewrite: bool = True
+    font_scale: float = 1.0  # escala da fonte na reescrita (ex.: 0.8 = 80% do tamanho original)
     phrase: str = ""  # texto que vai pro vídeo (editado pelo usuário); blocos separados por linha vazia
     ocr_text: str = ""  # o que o OCR leu, para saber se o usuário mexeu
     layouts: list[dict] = field(default_factory=list)  # posição/tamanho/estilo de cada bloco
@@ -1254,29 +1255,35 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
     shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     sdraw = ImageDraw.Draw(shadow)
+    scale = max(0.3, min(2.0, float(getattr(settings, "font_scale", 1.0))))
     for i, block in enumerate(blocks):
         lay = layouts[i] if i < len(layouts) else {
             "cx": w / 2.0, "top": h * settings.pos_y, "cap": settings.font_size * 0.72,
             "pitch": settings.font_size * 1.25, "outline": True, "color": settings.color,
         }
-        size = int(lay.get("size") or _fit_font_size(lay["cap"]))
+        orig_cap = float(lay["cap"])
+        orig_pitch = float(lay["pitch"])
+        cap = orig_cap * scale
+        pitch = orig_pitch * scale
+        size = max(10, int(round((lay.get("size") or _fit_font_size(orig_cap)) * scale)))
         font = _font(size)
         efont = _emoji_font(size)
         pool = [dict(it) for it in (lay.get("emoji_imgs") or [])]
         r, g, b = (tuple(lay.get("color") or settings.key_color) + (255, 255, 255))[:3]
-        stroke = max(2, int(round(lay["cap"] * 0.13))) if lay.get("outline") else 0
+        stroke = max(2, int(round(cap * 0.13))) if lay.get("outline") else 0
         lines = block.split("\n")
-        top = float(lay["top"])
-        total_h = (len(lines) - 1) * float(lay["pitch"]) + float(lay["cap"])
+        orig_h = (len(lines) - 1) * orig_pitch + orig_cap
+        total_h = (len(lines) - 1) * pitch + cap
+        top = float(lay["top"]) + (orig_h - total_h) / 2.0
         box = lay.get("box")
         if box and len(box) >= 4:
             by0, by1 = float(box[1]), float(box[3])
-            if top + total_h > by1 + float(lay["cap"]) * 0.5:
+            if top + total_h > by1 + cap * 0.5:
                 top = by0 + max(0.0, ((by1 - by0) - total_h) / 2.0)
         if top + total_h > h - 12:
             top = max(12.0, h - 12.0 - total_h)
         for k, line in enumerate(lines):
-            base_y = top + lay["cap"] + k * lay["pitch"]
+            base_y = top + cap + k * pitch
             segs = _segments(line)
             widths = []
             for seg, is_e in segs:
@@ -1294,8 +1301,8 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
                                   stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
                     else:
                         # sombra (estilo "clássico" do Reels): forte o bastante pra ler em fundo claro
-                        off = max(2, int(round(lay["cap"] * 0.08)))
-                        thin = max(1, int(round(lay["cap"] * 0.05)))
+                        off = max(2, int(round(cap * 0.08)))
+                        thin = max(1, int(round(cap * 0.05)))
                         sdraw.text((x, base_y), seg, font=font, anchor="ls", fill=(0, 0, 0, 170),
                                    stroke_width=thin, stroke_fill=(0, 0, 0, 170))
                         sdraw.text((x + off, base_y + off), seg, font=font, anchor="ls", fill=(0, 0, 0, 230))

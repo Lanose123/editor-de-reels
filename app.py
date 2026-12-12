@@ -729,6 +729,25 @@ class Main(QMainWindow):
         phrase_row.addWidget(btn_reread)
         cb_lay.addLayout(phrase_row)
 
+        scale_row = QHBoxLayout()
+        self.phrase_scale = SliderRow(
+            "Tamanho do texto no resultado",
+            0.50,
+            1.50,
+            1.00,
+            step=0.02,
+            fmt="{:.0%}",
+            tooltip="Reduz ou aumenta o tamanho da frase reescrita no resultado (100% = tamanho original).",
+        )
+        self.phrase_scale.s.valueChanged.connect(self.on_setting)
+        self.btn_scale_reset = QPushButton("100%")
+        self.btn_scale_reset.setToolTip("Voltar ao tamanho original da frase")
+        self.btn_scale_reset.setFixedWidth(56)
+        self.btn_scale_reset.clicked.connect(lambda: self.phrase_scale.setValue(1.0))
+        scale_row.addWidget(self.phrase_scale, 1)
+        scale_row.addWidget(self.btn_scale_reset)
+        cb_lay.addLayout(scale_row)
+
         color_row = QHBoxLayout()
         self.key_btn = QPushButton("Cor das letras")
         self.key_btn.clicked.connect(self.pick_key_color)
@@ -1664,6 +1683,7 @@ class Main(QMainWindow):
             self.view_orig.boxes = list(t.boxes)
             self._show_phrase(t)
             self.rewrite_cb.setChecked(t.rewrite)
+            self.phrase_scale.setValue(getattr(t, "font_scale", 1.0))
             self.view_orig.whole_mode = t.boxed
             self.key_btn.setStyleSheet(color_button_style(t.key_color))
             self.tol.setValue(t.tolerance)
@@ -1715,6 +1735,9 @@ class Main(QMainWindow):
     def _sync_mode_boxes(self) -> None:
         self.copy_box.setVisible(self.rb_copy.isChecked())
         self.write_box.setVisible(self.rb_write.isChecked())
+        rew = self.rewrite_cb.isChecked()
+        self.phrase_scale.setEnabled(rew)
+        self.btn_scale_reset.setEnabled(rew)
 
     def seek(self, t: float) -> None:
         if self.cur is None or not self.cur.job.info:
@@ -1770,6 +1793,7 @@ class Main(QMainWindow):
         t.outline = "on" if self.outline.isChecked() else "off"
         t.boxed = self.boxed.isChecked()
         t.rewrite = self.rewrite_cb.isChecked()
+        t.font_scale = round(self.phrase_scale.value(), 2)
         t.phrase = self.phrase_edit.toPlainText()
         t.text = self.text_edit.toPlainText()
         t.font_size = int(self.font_size.value())

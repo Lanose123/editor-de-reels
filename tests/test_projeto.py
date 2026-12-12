@@ -71,3 +71,23 @@ def test_projeto_invalid_format_raises(tmp_path: Path) -> None:
     bad.write_text('{"formato": "outro", "versao": 1}', encoding="utf-8")
     with pytest.raises(ValueError):
         projeto.carregar(bad)
+
+
+def test_font_scale_shrinks_rewrite_layer_and_persists(tmp_path: Path) -> None:
+    lay = [{"cx": 360.0, "top": 300.0, "cap": 42.0, "pitch": 56.0, "size": 58, "outline": True, "color": [255, 255, 255]}]
+    ts_full = core.TextSettings(mode="copy", rewrite=True, phrase="Frase de teste", layouts=lay, font_scale=1.0)
+    ts_small = core.TextSettings(mode="copy", rewrite=True, phrase="Frase de teste", layouts=lay, font_scale=0.65)
+
+    layer_full = core.render_rewrite_layer(720, 1280, ts_full)
+    layer_small = core.render_rewrite_layer(720, 1280, ts_small)
+    assert layer_full is not None and layer_small is not None
+
+    ys_full, xs_full = (layer_full[:, :, 3] > 20).nonzero()
+    ys_small, xs_small = (layer_small[:, :, 3] > 20).nonzero()
+    assert (xs_small.max() - xs_small.min()) < (xs_full.max() - xs_full.min()) * 0.8
+    assert (ys_small.max() - ys_small.min()) < (ys_full.max() - ys_full.min()) * 0.8
+
+    proj = tmp_path / "escala.reelsproj"
+    projeto.salvar(proj, [core.Job(reel=str(tmp_path / "a.mp4"), text=ts_small)])
+    jobs, _, _ = projeto.carregar(proj)
+    assert jobs[0].text.font_scale == pytest.approx(0.65)
