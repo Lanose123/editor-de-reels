@@ -1,4 +1,12 @@
 {
-  "phrase": "Chegou sua vez\nonde vc jogaria?",
-  "notas": "corrigido espaço grudado vcjogaria? -> vc jogaria? (obs: original tem números 0-4 posicionados no corpo da modelo)"
+  "boxes": [
+    [71, 71, 649, 259],
+    [505, 363, 554, 424],
+    [240, 687, 279, 747],
+    [396, 771, 446, 831],
+    [248, 972, 300, 1032],
+    [209, 1097, 259, 1158]
+  ],
+  "phrase": "Chegou sua vez\nonde vc jogaria?\n\n0\n\n1\n\n2\n\n4\n\n3",
+  "notas": "corrigido espaço grudado vcjogaria? -> vc jogaria? e incluídos os 5 números (0, 1, 2, 4, 3)"
 }

@@ -128,13 +128,38 @@ def available() -> str:
     return "tesseract" if _find_tesseract() else ""
 
 
+def _read_single_glyph(gray: np.ndarray) -> list[str]:
+    """Windows OCR ignora um único caractere isolado (ex.: '0', '1', '2').
+    Repetindo o glifo 3 vezes lado a lado ele lê '000' -> '0'."""
+    ys, xs = np.where(gray < 128)
+    if len(ys) < 20:
+        return []
+    gh = int(ys.max() - ys.min() + 1)
+    gw = int(xs.max() - xs.min() + 1)
+    if gh < 12 or gw > gh * 1.4:
+        return []
+    glyph = gray[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    pad = np.full((gh, max(8, gh // 6)), 255, dtype=np.uint8)
+    trip = cv2.copyMakeBorder(
+        np.hstack([glyph, pad, glyph, pad, glyph]),
+        24, 24, 24, 24, cv2.BORDER_CONSTANT, value=255,
+    )
+    for fn in (_windows_ocr, _tesseract_ocr):
+        lines = fn(trip)
+        if lines:
+            tok = "".join(lines[0].split())
+            if len(tok) == 3 and tok[0] == tok[1] == tok[2] and tok[0].isalnum():
+                return [tok[0]]
+    return []
+
+
 def read_lines(gray: np.ndarray) -> list[str]:
     """Lê as linhas de texto de uma imagem preto-sobre-branco."""
     for fn in (_windows_ocr, _tesseract_ocr):
         lines = fn(gray)
         if lines:
             return [_tidy(ln) for ln in lines if _tidy(ln)]
-    return []
+    return _read_single_glyph(gray)
 
 
 # Palavras que o OCR costuma ler sem acento e que sem acento não existem em português.

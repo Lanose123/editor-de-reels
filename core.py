@@ -347,6 +347,30 @@ def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
     if not good:
         return []
 
+    # Números/marcadores isolados de 1 dígito com contorno escuro forte (ex.: 0, 1, 2, 3, 4 na foto)
+    ref_h = float(np.median([g[4] for g in good]))
+    singles: list[tuple[int, int, int, int]] = []
+    for ln in lines:
+        if len(ln["l"]) != 1:
+            continue
+        x, y, w, h, a, _ = ln["l"][0]
+        if not (0.65 * ref_h <= h <= 1.35 * ref_h and 0.25 * h <= w <= 1.15 * h):
+            continue
+        if any(x < g[2] and g[0] < x + w and y < g[3] and g[1] < y + h for g in good):
+            continue
+        x0, y0, x1, y1 = max(0, x - 4), max(0, y - 4), min(W, x + w + 4), min(H, y + h + 4)
+        m = light[y0:y1, x0:x1]
+        ring = cv2.dilate(m, np.ones((7, 7), np.uint8)) & (1 - cv2.dilate(m, np.ones((3, 3), np.uint8)))
+        if not m.any() or not ring.any():
+            continue
+        g_roi = gray[y0:y1, x0:x1]
+        core_lum = float(g_roi[m > 0].mean())
+        ring_lum = float(g_roi[ring > 0].mean())
+        dark_ratio = float((g_roi[ring > 0] < 95).mean())
+        if dark_ratio >= 0.55 and core_lum >= 210 and core_lum - ring_lum >= 100:
+            px, py = int(max(10, h * 0.35)), int(max(8, h * 0.35))
+            singles.append((max(0, x - px), max(0, y - py), min(W, x + w + px), min(H, y + h + py)))
+
     good.sort(key=lambda g: g[1])
     blocks: list[list[float]] = []
     for g in good:
@@ -373,6 +397,7 @@ def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
             min(W, int(x1) + px),
             min(H, int(y1) + py),
         ))
+    out.extend(singles)
     # Junta caixas que se sobrepõem (evita copiar a mesma frase duas vezes).
     merged = True
     while merged:
@@ -843,7 +868,7 @@ def _box_alpha(
         if st[i, 0] == 0 or st[i, 1] == 0
         or st[i, 0] + st[i, 2] >= rw or st[i, 1] + st[i, 3] >= rh
         or st[i, 3] > max(40, rh * 0.8)
-        or st[i, 4] > rw * rh * 0.12
+        or st[i, 4] > max(rw * rh * 0.12, lh * lh * 0.85)
         or st[i, 4] < min_area
         or (lh > 0 and st[i, 3] > lh * 2.2)
         or (lh > 0 and st[i, 2] > lh * 2.5 and i not in freed)  # mancha larga demais para uma letra
@@ -1120,7 +1145,11 @@ def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, lis
         lay["size"] = size
         lines = _insert_emojis(roi, alpha, (x0, y0), lay, lines, settings)
         # caixa que não tem nenhuma palavra (lixo do cenário que parecia letra): ignora
-        wordy = [bool(re.search(r"[0-9A-Za-zÀ-ÿ]{2}", ln) or any(_is_emoji(c) for c in ln)) for ln in lines]
+        # (aceita também dígito isolado como "0", "1", "2", "3", "4")
+        wordy = [
+            bool(re.search(r"[0-9A-Za-zÀ-ÿ]{2}", ln) or re.fullmatch(r"\d+", ln.strip()) or any(_is_emoji(c) for c in ln))
+            for ln in lines
+        ]
         if not lines or sum(wordy) * 2 < len(wordy):
             continue  # maioria das linhas sem palavra: rabisco do cenário, não frase
         lay["box"] = [int(v) for v in box[:4]]

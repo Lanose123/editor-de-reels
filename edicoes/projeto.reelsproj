@@ -41,6 +41,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Comente o tam@nh da\nsu4 🐍 se eu curtir é\nporque eu aguento",
     "ocr_text": "Comente o tam@nh da\nsu4 se eu curtir é\nporque eu aguento",
     "layouts": [
@@ -130,6 +131,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Ela tem cara de quem\ntem nojinho\"\n\nEu:",
     "ocr_text": "\"Ela tem cara de quem\ntem nojinho\"",
     "layouts": [
@@ -208,6 +210,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Se beijo na cabeça é\nproteção, eu beijo logo\nnas duas pra deixar\nbem protegido",
     "ocr_text": "Se beijo na cabeça é\nproteção, eu beijo logo\nnas duas pra deixar\nbem protegido",
     "layouts": [
@@ -302,6 +305,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Homens me respondam\nisso por favor:\n\nSeu p4l_ tem veia\nou não?",
     "ocr_text": "Homens me respondam\nisso por favor:\n\nSeu p41_ tem veia\nou não?",
     "layouts": [
@@ -422,6 +426,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Passou das 12h e a\nconversa tom@ outro\nrumo...🤣",
     "ocr_text": "Passou das 12h e a\nconversa tomo outro\nrumo...😮‍💨",
     "layouts": [
@@ -511,6 +516,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👨🏽: \"Vamos só tomar\num banho no rio\"",
     "ocr_text": ": \"Vamos só tomar\num banho no rio\"",
     "layouts": [
@@ -589,6 +595,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "A conversa começa a\nficar boa quando vc só\ndigita com uma mão",
     "ocr_text": "A conversa começa a\nficar boa quando vc só\ndigita com uma mão",
     "layouts": [
@@ -678,6 +685,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Me fala o tamanho do..🙈\npelo emoji\n\n😊-8cm\n😳-13cm\n🥵-16cm\n🫢-18cm\n🏇-20cm",
     "ocr_text": "Me fala o tamanho do..\npelo emoji\n\n😉 -8cm\n-13em\n-16em\n-18cm\n-20cm",
     "layouts": [
@@ -812,6 +820,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️: \"ela deve ter\nnojinho\"",
     "ocr_text": ": \"ela deve ter\nnojinho\"",
     "layouts": [
@@ -896,6 +905,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Diz pra mim\nQual você prefere?\n\n1-👌🏻\n2-🐸",
     "ocr_text": "Diz pra mim\nQual você prefere?",
     "layouts": [
@@ -974,6 +984,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👨🏻: \"você deve ter\nnojinho né\"",
     "ocr_text": ". \"você deve ter\nnojinho né\"",
     "layouts": [
@@ -1052,6 +1063,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️: \"seguidor novo\nganha o que?\"",
     "ocr_text": ": \"seguidor novo\nganha o que?\"",
     "layouts": [
@@ -1118,6 +1130,36 @@
       71,
       649,
       259
+     ],
+     [
+      505,
+      363,
+      554,
+      424
+     ],
+     [
+      240,
+      687,
+      279,
+      747
+     ],
+     [
+      396,
+      771,
+      446,
+      831
+     ],
+     [
+      248,
+      972,
+      300,
+      1032
+     ],
+     [
+      209,
+      1097,
+      259,
+      1158
      ]
     ],
     "text": "",
@@ -1130,8 +1172,9 @@
     ],
     "style": "outline",
     "rewrite": true,
-    "phrase": "Chegou sua vez\nonde vc jogaria?",
-    "ocr_text": "Chegou sua vez\nonde vcjogaria?",
+    "font_scale": 1.0,
+    "phrase": "Chegou sua vez\nonde vc jogaria?\n\n0\n\n1\n\n2\n\n4\n\n3",
+    "ocr_text": "Chegou sua vez\nonde vcjogaria?\n\n0\n\n1\n\n2\n\n4\n\n3",
     "layouts": [
      {
       "cx": 360.0,
@@ -1167,11 +1210,161 @@
        649,
        259
       ]
+     },
+     {
+      "cx": 529.5,
+      "top": 375,
+      "cap": 37.0,
+      "pitch": 53.65,
+      "lines": 1,
+      "tops": [
+       375
+      ],
+      "line_x": [
+       [
+        517,
+        542
+       ]
+      ],
+      "width": 25.0,
+      "outline": true,
+      "color": [
+       253,
+       251,
+       247
+      ],
+      "size": 45,
+      "box": [
+       505,
+       363,
+       554,
+       424
+      ]
+     },
+     {
+      "cx": 259.5,
+      "top": 699,
+      "cap": 36.0,
+      "pitch": 52.199999999999996,
+      "lines": 1,
+      "tops": [
+       699
+      ],
+      "line_x": [
+       [
+        252,
+        267
+       ]
+      ],
+      "width": 15.0,
+      "outline": true,
+      "color": [
+       255,
+       250,
+       255
+      ],
+      "size": 43,
+      "box": [
+       240,
+       687,
+       279,
+       747
+      ]
+     },
+     {
+      "cx": 421.0,
+      "top": 783,
+      "cap": 36.0,
+      "pitch": 52.199999999999996,
+      "lines": 1,
+      "tops": [
+       783
+      ],
+      "line_x": [
+       [
+        408,
+        434
+       ]
+      ],
+      "width": 26.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       254
+      ],
+      "size": 46,
+      "box": [
+       396,
+       771,
+       446,
+       831
+      ]
+     },
+     {
+      "cx": 274.0,
+      "top": 984,
+      "cap": 36.0,
+      "pitch": 52.199999999999996,
+      "lines": 1,
+      "tops": [
+       984
+      ],
+      "line_x": [
+       [
+        260,
+        288
+       ]
+      ],
+      "width": 28.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       255
+      ],
+      "size": 49,
+      "box": [
+       248,
+       972,
+       300,
+       1032
+      ]
+     },
+     {
+      "cx": 234.0,
+      "top": 1109,
+      "cap": 37.0,
+      "pitch": 53.65,
+      "lines": 1,
+      "tops": [
+       1109
+      ],
+      "line_x": [
+       [
+        221,
+        247
+       ]
+      ],
+      "width": 26.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       255
+      ],
+      "size": 46,
+      "box": [
+       209,
+       1097,
+       259,
+       1158
+      ]
      }
     ]
    },
    "revisado": true,
-   "notas": "corrigido espaço grudado vcjogaria? -> vc jogaria? (obs: original tem números 0-4 posicionados no corpo da modelo)"
+   "notas": "corrigido espaço grudado vcjogaria? -> vc jogaria? e incluídos os 5 números (0, 1, 2, 4, 3)"
   },
   {
    "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaiQ4ioNQzc.mp4",
@@ -1208,6 +1401,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️:\"vem aqui em casa,\nprecisamos conversar\"",
     "ocr_text": "'\"vem aqui em casa,\nprecisamos conversar\"",
     "layouts": [
@@ -1286,6 +1480,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️: \"acho que preciso\nfazer terapia\"",
     "ocr_text": ": \"acho que preciso\nfazer terapia\"",
     "layouts": [
@@ -1370,6 +1565,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Trnz sem cmsinh@ é\num erro, mas pensa em um\nerro gstz\n\nEai, vamo errar quando?🙈",
     "ocr_text": "Trnz sem cmsinh@ é\num erro, mas pensa em um\nerro gstz\n\nEai, vamo errar quando?",
     "layouts": [
@@ -1483,6 +1679,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👨🏽: \"to quase gzd vida\nvai querer aonde?\"",
     "ocr_text": "🐻 • \"to quase gzd vida\nvai querer aonde?\"",
     "layouts": [
@@ -1567,6 +1764,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👨🏻: \"Vamos só comer\numa pizza e dar uma\nvolta\"",
     "ocr_text": ": \"Vamos só comer\numa pizza e dar uma\nvolta\"",
     "layouts": [
@@ -1650,6 +1848,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Eu + vc + copa\nNessa segunda\nFaria esse acordo?",
     "ocr_text": "Eu + vc + copa\nNessa segunda\nFaria esse acordo?",
     "layouts": [
@@ -1733,6 +1932,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Vantagens de me\nseguir agora:",
     "ocr_text": "Vantagens de me\nseguir agora:",
     "layouts": [
@@ -1818,6 +2018,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Para qual lado\nvc deixa seu...",
     "ocr_text": "Para qual lado\nvc deixa seu...",
     "layouts": [
@@ -1896,6 +2097,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Não aguento mais\nrapar a 🐸, ninguém me\nquer mesmo😭",
     "ocr_text": "Não aguento mais\n, ninguém me\nrapar a\nquer mesmo",
     "layouts": [
@@ -1985,6 +2187,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Não vale mentir\n\n😊-13\n🤭-14\n😳-15\n👀-16\n😍-17\n😰-18\n🫢-19\n🐴-20+\nQual o seu?",
     "ocr_text": "Não vale mentir\n\n-20 +\nQual o seu?",
     "layouts": [
@@ -2093,6 +2296,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Café da manhã que todo\nHomem merece ao acordar:",
     "ocr_text": "Café da manhã que todo\nHomem merece ao acordar:",
     "layouts": [
@@ -2177,6 +2381,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Ele: tenho idade\npra ser seu pai\n\n1h depois:",
     "ocr_text": "Ele: tenho idade\npra ser seu pai\n\n1h depois:",
     "layouts": [
@@ -2285,6 +2490,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Se não fosse a distância\nestaríamos assim agora:",
     "ocr_text": "Se não fosse a distância\nestaríamos assim agora:",
     "layouts": [
@@ -2363,6 +2569,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Apaga a luz amor,\ntenho vergonha\"",
     "ocr_text": "\"Apaga a luz amor,\ntenho vergonha\"",
     "layouts": [
@@ -2447,6 +2654,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Só pode escolher 1\n1-GO na 🐸\n2-GO na 👌🏻\n3-GO na 👄\n\nAonde va1 ser???",
     "ocr_text": "Só pode escolher 1\n1-G@ na\n2-GO na\n3-GO na\n\nAonde val ser???",
     "layouts": [
@@ -2571,6 +2779,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Sonhei com vc, mas\nnão lembro como foi.\"\n\nO sonho:",
     "ocr_text": "\"Sonhei com vc, mas\nnão lembro como foi.\"\n\nO sonho:",
     "layouts": [
@@ -2679,6 +2888,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Ele: \"nossa vida, preciso\nfazer terapia🥺\"",
     "ocr_text": "Ele: \"nossa vida, preciso\nfazer terapia 😔",
     "layouts": [
@@ -2763,6 +2973,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "A distância pode impedir\nmuitas coisas, mas não isso:",
     "ocr_text": "A distância pode impedir\nmuitas coisas, mas não isso:",
     "layouts": [
@@ -2847,6 +3058,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Ele: \"só n faz barulho pfv\"\n\nEu:",
     "ocr_text": "Ele: \"só n faz barulho pfv\"",
     "layouts": [
@@ -2926,6 +3138,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Eu no 6\nVc no 9\n\nFaria esse acordo?",
     "ocr_text": "Eu no 6\nVc no 9\n\nFaria esse acordo?",
     "layouts": [
@@ -3034,6 +3247,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Trnz no off e continuar\nsendo amigos não\natrapalha em nada não\n😊😊😊😊😊",
     "ocr_text": "Trnz no off e continuar\nsendo amigos não\natrapalha em nada não",
     "layouts": [
@@ -3123,6 +3337,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Curiosidade do dia\n\nSeu 🐣 é reto\nou\nÉ torto",
     "ocr_text": "Curiosidade do dia\n\nSeu é reto\nÉ torto",
     "layouts": [
@@ -3231,6 +3446,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Como assim ele é\nviciado em você??",
     "ocr_text": "Como assim ele é\nviciado em você??",
     "layouts": [
@@ -3309,6 +3525,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Vantagens de seguir\nessa jogadora de vôlei:",
     "ocr_text": "Vantagens de seguir\nessa jogadora de vôlei:",
     "layouts": [
@@ -3387,6 +3604,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️: \"vamo só dar\numa voltinha\"",
     "ocr_text": ": \"vamo só dar\numa voltinha\"",
     "layouts": [
@@ -3465,6 +3683,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"N beija meu pescoço\ntenho agonia\"\n😯😯😯",
     "ocr_text": "\"N beija meu pescoço\ntenho agonia\"",
     "layouts": [
@@ -3549,6 +3768,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "19 aninhos\nFlor nunca aberta🌸\nEsportista\nBem feminina\n\nEscolheria só uma ficada\nOu casaria???",
     "ocr_text": "19 aninhos\nFlor nunca aberta\nEsportista\nBem feminina\n\nEscolheria só uma ficada\nOu casaria???",
     "layouts": [
@@ -3672,6 +3892,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Comente o tam@nh da\nsu4 🐍 se eu curtir é\nporque eu aguento",
     "ocr_text": "Comente o tam@nh da\nsu4 se euteurtir é\nporque eu aguento",
     "layouts": [
@@ -3755,6 +3976,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vem aqui em casa\nprecisamos conversar\"",
     "ocr_text": "\"Vem aqui em casa\nprecisamos conversar\"",
     "layouts": [
@@ -3833,6 +4055,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vc tá muito estressada\ntoma um chá pra relaxar\"",
     "ocr_text": "\"Vc tá muito estressada\ntoma um chá pra relaxar\"",
     "layouts": [
@@ -3911,6 +4134,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Minha mente a todo\nmomento do dia:",
     "ocr_text": "Minha mente a todo\nmomento do dia:",
     "layouts": [
@@ -3989,6 +4213,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Ele: \"engole tudinho\nvai\"",
     "ocr_text": "Ele: \"engole tudinho",
     "layouts": [
@@ -4062,6 +4287,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Quando ele acha\nque eu sou quietinha:",
     "ocr_text": "Quando ele acha\nque eu sou quietinha:",
     "layouts": [
@@ -4140,6 +4366,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Ele: \"engole tudo vai\"",
     "ocr_text": "Ele: \"engole tudo vai\"",
     "layouts": [
@@ -4219,6 +4446,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Amanhã é jogo do brasil\neu e vc assistindo assim:\n\nQuando???",
     "ocr_text": "Amanhã é jogo do brasil\neu e vc assistindo assim:\n\nQuando???",
     "layouts": [
@@ -4327,6 +4555,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "quando vc ja g0z0l e\nele continua la🤭🐸",
     "ocr_text": "quando vcja gozOI e\nele continua Ia 🤭",
     "layouts": [
@@ -4411,6 +4640,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"A mas vc nem parece\nGostar de mim\"",
     "ocr_text": "\"A mas vc nem parece\nGostar de mim\"",
     "layouts": [
@@ -4489,6 +4719,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Você é muito baixinha\nNão certo com ele\"",
     "ocr_text": "\"Você é muito baixinha\nNão certo com ele\"",
     "layouts": [
@@ -4567,6 +4798,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Podíamos estar assim agora\nMas você não colabora:",
     "ocr_text": "Podíamos estar assim agora\nMas você não colabora:",
     "layouts": [
@@ -4645,6 +4877,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vamos só tomar um\nvinho e curtir o dia\"",
     "ocr_text": "\"Vamos só tomar um\nvinho e cunir o dia\"",
     "layouts": [
@@ -4723,6 +4956,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Me diga mais sobre\nO que vc gosta\"",
     "ocr_text": "\"Me diga mais sobre\nO que vc gosta\"",
     "layouts": [
@@ -4801,6 +5035,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Gosto dele pq ele é\nMuito carinhoso\"",
     "ocr_text": "\"Gosto dele pq ele é\nMuito carinhoso\"",
     "layouts": [
@@ -4879,6 +5114,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Me fala mais sobre vc\nO que vc gosta?\"",
     "ocr_text": "\"Me fala mais sobre vc\nO que vc gosta?\"",
     "layouts": [
@@ -4957,6 +5193,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️:\"Mó carinha de\ninocente vc\"",
     "ocr_text": ":\"Mó carinha de\ninocente vc\"",
     "layouts": [
@@ -5035,6 +5272,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Acho feio mulher que\nGosta de apanhar na cara\"",
     "ocr_text": "\"Acho feio mulher que\nGosta de apanhar na cara\"",
     "layouts": [
@@ -5119,6 +5357,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Um chocolate vai\nacalmar ela\"\n\nMinha mente:",
     "ocr_text": "\"Um chocolate vai\nacalmar ela\"\n\nMinha mente:",
     "layouts": [
@@ -5227,6 +5466,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Gosto dele pq ele\nÉ muito carinhoso\"",
     "ocr_text": "\"Gosto dele pq ele\nÉ muito carinhoso\"",
     "layouts": [
@@ -5311,6 +5551,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👩: \"cuida bem do\nmeu filho viu\"\n\nEu:",
     "ocr_text": ": \"cuida bem do\nmeu filho viu\"",
     "layouts": [
@@ -5389,6 +5630,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Amizade boa e de\nverdade é assim:",
     "ocr_text": "Amizade boa e de\nverdade é assim:",
     "layouts": [
@@ -5473,6 +5715,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Não grita, tem gente\naqui\"\n\nEu bem meiga:",
     "ocr_text": "\"Não grita, tem gente\naqui\"\n\nEu bem meiga:",
     "layouts": [
@@ -5587,6 +5830,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vamos sair só pra\ncomer uma pizza e\nvamos embora\"\n\n1 hr depois:",
     "ocr_text": "\"Vamos sair só pra\ncomer uma pizza e\nvamos embora\"\n\n1 hr depois:",
     "layouts": [
@@ -5706,6 +5950,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Onde vcs preferem?\n\n1-Cama\n2-Chão\n3-Cozinha\n4-Quarto",
     "ocr_text": "Onde vcs preferem?\n\n1 -Cama\n2-Chão\n3-Cozinha\n4-Quarto",
     "layouts": [
@@ -5831,6 +6076,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Cadê os carnívoros?",
     "ocr_text": "Cadê os carnívoros?",
     "layouts": [
@@ -5904,6 +6150,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️:\"Muito feio mulher\nque gosta de apanhar\nna cara\"",
     "ocr_text": ": \"Muito feio mulher\nque gosta de apanhar\nna cara\"",
     "layouts": [
@@ -5987,6 +6234,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Vc não é um quebra-cabeça\nMas tem uma peça que\nEncaixa em mim",
     "ocr_text": "Vc não é um quebra-cabeça\nMas tem uma peça que\nEncaixa em mim",
     "layouts": [
@@ -6070,6 +6318,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️: \"ela tem cara de\nquem tem nojinho\"",
     "ocr_text": ": \"ela tem cara de\nquem tem nojinho\"",
     "layouts": [
@@ -6148,6 +6397,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Dorme com deus pq\nSe for comigo vc vira\nPapai 🤫",
     "ocr_text": "Dorme com deus pq\nSe for comigo vc vira\nPapai 🤭",
     "layouts": [
@@ -6237,6 +6487,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Maior que a minha\ntristeza, só os meus.. 👇🏻",
     "ocr_text": "Maior que a minha\ntristeza, só os meus..",
     "layouts": [
@@ -6315,6 +6566,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Ta cansado vida? Vem\naqui pra eu te fazer\numa massagem\"",
     "ocr_text": "\"Ta cansado vida? Vem\naqui pra eu te fazer\numa massagem\"",
     "layouts": [
@@ -6404,6 +6656,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"O que vc tá pensando vida?\"\n\nEu em uma sexta feira à noite:",
     "ocr_text": "\"O que vc tá pensando vida?\"\n\nEu em uma sexta feira à noite:",
     "layouts": [
@@ -6507,6 +6760,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️:\"Que tanto vc\nviu nele?\"",
     "ocr_text": ": \"Que tanto vc\nviu nele",
     "layouts": [
@@ -6591,6 +6845,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👨:\"Foi fazer o sozinha\nno meio do mato?\"\n\nNem te conto...",
     "ocr_text": ": \"Foi fazer o sozinha\nno meio do mato?\"\n\nNem te conto...",
     "layouts": [
@@ -6699,6 +6954,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Amor to tão cansado, faz\numa massagem em mim\"",
     "ocr_text": "\"Amor to tão cansado, faz\numa massagem em mim\"",
     "layouts": [
@@ -6777,6 +7033,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Hoje vamos passar o\ndia todo juntos, vai\nser romântico\"",
     "ocr_text": "\"Hoje vamos passar o\ndia todo juntos, vai\nser romântico\"",
     "layouts": [
@@ -6860,6 +7117,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Amor quer o que de\nCafé da manhã?\"",
     "ocr_text": "\"Amor quer o que de\nCafé da manhã?\"",
     "layouts": [
@@ -6938,6 +7196,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vou evitar contato visual\nquando eu ver ele\"",
     "ocr_text": "\"Vou evitar contato visual\nquando eu ver ele\"",
     "layouts": [
@@ -7016,6 +7275,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"O que vc gosta\nQue faz em vc?\"",
     "ocr_text": "\"O que vc gosta\nQue faz ein vc?\"",
     "layouts": [
@@ -7094,6 +7354,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Quando ele entrega\ntudo o que prometeu\npor mensagem",
     "ocr_text": "Quando ele entrega\ntudo o que prometeu\npor mensagem",
     "layouts": [
@@ -7177,6 +7438,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Amor to tão cansado,\nfaz uma massagem em\nmim\"",
     "ocr_text": "\"Amor to tão cansado,\nfaz uma massagem em",
     "layouts": [
@@ -7255,6 +7517,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Como todo homem\nDeveria ser acordado\nAntes do trabalho:",
     "ocr_text": "Como todo homem\nDeveria ser acordado\nAntes do trabalho:",
     "layouts": [
@@ -7338,6 +7601,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Mas oq vc gosta\nentão?\"",
     "ocr_text": "\"Mas oq vc gosta",
     "layouts": [
@@ -7416,6 +7680,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Remédio pra homem\nEstressado é isso:",
     "ocr_text": "Remédio pra homem\nEstressado é isso:",
     "layouts": [
@@ -7494,6 +7759,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "A minha bunda é grande\npra vc nunca ter que dormir\nsem travesseiro",
     "ocr_text": "A minha bunda é grande\npra vc nunca ter que dormir\nsem travesseiro",
     "layouts": [
@@ -7577,6 +7843,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👨🏻: \"vamos ali, vai ser\nsó um passeio entre\na gente\"",
     "ocr_text": ": \"vamos ali, vai ser\nsó um passeio entre\na gente\"",
     "layouts": [
@@ -7660,6 +7927,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vamos vai ser só\nUm passeio entre a\ngente\"",
     "ocr_text": "\"Vamos vai ser só\nUm passeio entre a\ngente\"",
     "layouts": [
@@ -7743,6 +8011,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Viu minha foto não falou\nnada e nem reagiu\"",
     "ocr_text": "\"Viu minha foto não falou\nnada e nem reagiu\"",
     "layouts": [
@@ -7821,6 +8090,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"O que acontece se\neu te seguir agora?\"",
     "ocr_text": "\"O que acontece se\neu te seguir agora?\"",
     "layouts": [
@@ -7899,6 +8169,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Como vc acorda ele\nPro trabalho?\"",
     "ocr_text": "\"Como vc acorda ele\nPro trabalho?\"",
     "layouts": [
@@ -7977,6 +8248,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Eu depois do menin0\nter feito minh4 b0c@\nde 🐸:",
     "ocr_text": "Eu depois do meninO\nter feito minh4 bOc@",
     "layouts": [
@@ -8061,6 +8333,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Como vc acorda ele\nPro trabalho??\"\n\nKkk nem te conto...",
     "ocr_text": "\"Como vc acorda ele\nPro 1h o\n\nKkk nem te conto...",
     "layouts": [
@@ -8169,6 +8442,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"O que ele viu em vc\npra gostar tanto?\"",
     "ocr_text": "\"O que ele viu em vc\npra gostar tanto?\"",
     "layouts": [
@@ -8247,6 +8521,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Sonhei com vc,\nMas nada de mais\"",
     "ocr_text": "\"Sonhei com vc,\nMas nada de mais\"",
     "layouts": [
@@ -8325,6 +8600,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vc tá muito estressada\nprecisa tomar um chá\"",
     "ocr_text": "\"Vc tá muito estressada\nprecisa tomar um chá\"",
     "layouts": [
@@ -8403,6 +8679,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Ele: \"engole tudinho vai\"",
     "ocr_text": "Ele: \"engole tudinho vai\"",
     "layouts": [
@@ -8476,6 +8753,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👦🏻: \"To cansado do serviço\namor, me faz uma\nmassagem\"",
     "ocr_text": ": 'tro cansado do serviço\namor, me faz uma\nmassagem \"",
     "layouts": [
@@ -8559,6 +8837,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "Quando já estamos\nconversando e ja sinto\nque ta ficando molhado\n👄👄👄👄",
     "ocr_text": "Quando já estamos\nconversando eja sinto\nque ta ficando molhado",
     "layouts": [
@@ -8642,6 +8921,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "🗣️:\"tá fortinha em, ta\nTom4ndo o que?\"",
     "ocr_text": ": \"tá fortinha em, ta\nrom4ndo o que?\"",
     "layouts": [
@@ -8720,6 +9000,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "\"Vamos para a praia\nVer a vista😊\"",
     "ocr_text": "\"Vamos para a praia\nVer a vista 😉",
     "layouts": [
@@ -8804,6 +9085,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "A única aura que eu\nsei farmar, é um bem\nbarbadinho nele",
     "ocr_text": "A única aura que eu\nsei farmar, é um bem\nbarbadinho nele",
     "layouts": [
@@ -8887,6 +9169,7 @@
     ],
     "style": "outline",
     "rewrite": true,
+    "font_scale": 1.0,
     "phrase": "👨🏻:\"vc não tem nojinho\nnão né??\"",
     "ocr_text": ":\"vc não tem nojinho\nnão",
     "layouts": [
