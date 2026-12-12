@@ -5,3 +5,7 @@ __pycache__/
 *.mov
 *.rar
 .venv/
+# vídeos de teste que o usuário quer no repo
+!reels-a-serem-editados/
+!reels-a-serem-editados/*.mp4
+!reels-a-serem-editados/*.mov
