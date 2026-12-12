@@ -490,6 +490,14 @@ class Main(QMainWindow):
         r_hdr.addWidget(btn_clr_r)
         left_col.addLayout(r_hdr)
 
+        self.reel_filter = QComboBox()
+        self.reel_filter.addItem("Todos", "todos")
+        self.reel_filter.addItem("Não revisados", "nao_revisados")
+        self.reel_filter.addItem("Revisados", "revisados")
+        self.reel_filter.addItem("Sem frase", "sem_frase")
+        self.reel_filter.currentIndexChanged.connect(self.apply_reel_filter)
+        left_col.addWidget(self.reel_filter)
+
         self.reel_list = QListWidget()
         self.reel_list.setIconSize(QSize(38, 52))
         self.reel_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -782,6 +790,19 @@ class Main(QMainWindow):
         btn_apply_all = QPushButton("Aplicar a todos os Reels")
         btn_apply_all.clicked.connect(self.apply_all)
         t_lay.addWidget(btn_apply_all)
+
+        rev_row = QHBoxLayout()
+        self.revisado_cb = QCheckBox("Revisado (✓)")
+        self.revisado_cb.setToolTip("Marca este Reels como revisado (Ctrl+Enter marca e avança)")
+        self.revisado_cb.toggled.connect(self.on_revisado_toggled)
+        rev_row.addWidget(self.revisado_cb)
+        rev_row.addStretch()
+        t_lay.addLayout(rev_row)
+
+        self.notes_edit = QLineEdit()
+        self.notes_edit.setPlaceholderText("Notas da revisão (opcional)…")
+        self.notes_edit.textChanged.connect(self.on_notes_changed)
+        t_lay.addWidget(self.notes_edit)
         s_lay.addWidget(t_card)
 
         s_lay.addWidget(self._build_watermark_panel())
@@ -791,6 +812,8 @@ class Main(QMainWindow):
         bot = QHBoxLayout()
         self.status = QLabel("Pronto")
         self.status.setObjectName("muted")
+        self.review_lbl = QLabel("")
+        self.review_lbl.setObjectName("cap")
         self.pbar = QProgressBar()
         self.pbar.setFixedWidth(220)
         self.pbar.setVisible(False)
@@ -801,11 +824,13 @@ class Main(QMainWindow):
         self.export_btn.setObjectName("primary")
         self.export_btn.clicked.connect(self.export_all)
         bot.addWidget(self.status, 1)
+        bot.addWidget(self.review_lbl)
         bot.addWidget(self.pbar)
         bot.addWidget(self.cancel_btn)
         bot.addWidget(self.export_btn)
         page_lay.addLayout(bot)
 
+        self._setup_shortcuts()
         self._sync_mode_boxes()
 
     def _build_sidebar(self) -> QFrame:
@@ -1066,6 +1091,7 @@ class Main(QMainWindow):
         self.project_dirty = False
         self._update_window_title()
         self._watch_project(proj_path)
+        self.apply_reel_filter()
 
         sel_row = 0
         if prev_name is not None:
@@ -1406,7 +1432,121 @@ class Main(QMainWindow):
             self.refresh_reel_row(it)
         self.update_summary()
 
+    def _setup_shortcuts(self) -> None:
+        for seq, fn in (
+            ("Ctrl+Right", lambda: self.step_reel(1)),
+            ("Ctrl+Left", lambda: self.step_reel(-1)),
+            ("Ctrl+Return", self.mark_reviewed_and_next),
+            ("Ctrl+Enter", self.mark_reviewed_and_next),
+            ("Ctrl+R", self.reread_phrase),
+        ):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(fn)
+
+    def _matches_filter(self, item: ReelItem) -> bool:
+        flt = self.reel_filter.currentData() or "todos"
+        if flt == "todos":
+            return True
+        if flt == "nao_revisados":
+            return not item.revisado
+        if flt == "revisados":
+            return item.revisado
+        if flt == "sem_frase":
+            t = item.job.text
+            if t.mode == "none":
+                return True
+            if t.mode == "write":
+                return not t.text.strip()
+            return not t.boxes and not t.phrase.strip()
+        return True
+
+    def apply_reel_filter(self) -> None:
+        cur_row = self.reel_list.currentRow()
+        first_visible = -1
+        for i, it in enumerate(self.items):
+            li = self.reel_list.item(i)
+            if li is None:
+                continue
+            hide = not self._matches_filter(it)
+            li.setHidden(hide)
+            if not hide and first_visible < 0:
+                first_visible = i
+        if 0 <= cur_row < len(self.items):
+            cur_li = self.reel_list.item(cur_row)
+            if cur_li is not None and cur_li.isHidden() and first_visible >= 0:
+                self.reel_list.setCurrentRow(first_visible)
+
+    def _visible_rows(self) -> list[int]:
+        return [
+            i for i in range(len(self.items))
+            if self.reel_list.item(i) is not None and not self.reel_list.item(i).isHidden()
+        ]
+
+    def step_reel(self, delta: int) -> None:
+        visible = self._visible_rows()
+        if not visible:
+            return
+        cur_row = self.reel_list.currentRow()
+        if cur_row in visible:
+            pos = visible.index(cur_row) + delta
+            if 0 <= pos < len(visible):
+                self.reel_list.setCurrentRow(visible[pos])
+        else:
+            if delta > 0:
+                nxt = next((r for r in visible if r > cur_row), visible[0])
+            else:
+                nxt = next((r for r in reversed(visible) if r < cur_row), visible[-1])
+            self.reel_list.setCurrentRow(nxt)
+
+    def mark_reviewed_and_next(self) -> None:
+        if self.cur is None:
+            return
+        cur_row = self.reel_list.currentRow()
+        visible = self._visible_rows()
+        next_row = next((r for r in visible if r > cur_row), None)
+        self.cur.revisado = True
+        self.revisado_cb.blockSignals(True)
+        self.revisado_cb.setChecked(True)
+        self.revisado_cb.blockSignals(False)
+        self._mark_dirty()
+        self.refresh_reel_row(self.cur)
+        self.update_review_counter()
+        cur_li = self.reel_list.item(cur_row)
+        if cur_li is not None:
+            cur_li.setHidden(not self._matches_filter(self.cur))
+        if next_row is not None:
+            self.reel_list.setCurrentRow(next_row)
+
+    def on_revisado_toggled(self, checked: bool) -> None:
+        if self.cur is None or self.loading_ui:
+            return
+        self.cur.revisado = bool(checked)
+        self._mark_dirty()
+        self.refresh_reel_row(self.cur)
+        self.update_review_counter()
+        cur_row = self.reel_list.currentRow()
+        cur_li = self.reel_list.item(cur_row)
+        if cur_li is not None:
+            cur_li.setHidden(not self._matches_filter(self.cur))
+
+    def on_notes_changed(self, text: str) -> None:
+        if self.cur is None or self.loading_ui:
+            return
+        self.cur.notas = text
+        self._mark_dirty()
+        self.refresh_reel_row(self.cur)
+
+    def update_review_counter(self) -> None:
+        total = len(self.items)
+        if total == 0:
+            self.review_lbl.setText("")
+            return
+        rev = sum(1 for it in self.items if it.revisado)
+        self.review_lbl.setText(f"{rev} de {total} revisados")
+
     def update_summary(self) -> None:
+        self.update_review_counter()
         if self.exporting:
             return
         tasks = self.build_tasks()
@@ -1536,6 +1676,9 @@ class Main(QMainWindow):
             self.text_y.setValue(t.pos_y)
             self.style_combo.setCurrentIndex(max(0, self.style_combo.findData(t.style)))
             self.text_color_btn.setStyleSheet(color_button_style(t.color))
+            self.revisado_cb.setChecked(item.revisado)
+            if self.notes_edit.text() != item.notas:
+                self.notes_edit.setText(item.notas)
             self._sync_mode_boxes()
             self._update_photo_panel()
         finally:
