@@ -1,5 +1,7 @@
 # Editor de Reels (Reconstrução Limpa)
 
+> 📖 **[Manual do Usuário (com prints)](docs/MANUAL.md)**
+
 Aplicativo desktop em Python + PySide6 para editar Reels em massa: substitui a foto estática inicial do vídeo mantendo a frase na tela (ou escrevendo uma nova), o áudio original, a marca d'água opcional e removendo metadados dos arquivos exportados.
 
 ## Requisitos
