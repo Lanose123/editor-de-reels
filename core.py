@@ -376,7 +376,7 @@ def outline_is_dark(frame_bgr: np.ndarray, boxes: list[tuple[int, int, int, int]
     dark = total = 0
     for box in boxes:
         clipped = _clip_box(box, w, h)
-        if clipped is None:
+        if clipped is None or is_fix_box(box):
             continue
         x0, y0, x1, y1 = clipped
         roi = frame_bgr[y0:y1, x0:x1]
@@ -395,6 +395,114 @@ def _clip_box(box: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int,
     if x1 - x0 < 2 or y1 - y0 < 2:
         return None
     return (x0, y0, x1, y1)
+
+
+def is_fix_box(box) -> bool:
+    """Caixa de correção manual ([corrigir]): copia a área inteira do quadro original.
+
+    Caixas normais são (x0, y0, x1, y1); a de correção tem um 5º valor verdadeiro,
+    igual à caixa "inteira" do programa original.
+    """
+    return len(box) > 4 and bool(box[4])
+
+
+def _fix_alpha(shape: tuple[int, int]) -> np.ndarray:
+    """Alpha da caixa de correção: área inteira, com borda suavizada de poucos pixels."""
+    h, w = shape
+    a = np.ones((h, w), np.float32)
+    f = max(1, min(3, h // 6, w // 6))
+    ramp = np.linspace(0.0, 1.0, f + 2, dtype=np.float32)[1:-1]
+    for i, v in enumerate(ramp):
+        a[i, :] *= v
+        a[h - 1 - i, :] *= v
+        a[:, i] *= v
+        a[:, w - 1 - i] *= v
+    return a
+
+
+def missing_hints(
+    frame_bgr: np.ndarray,
+    boxes: list,
+    key_rgb: tuple[int, int, int] = (255, 255, 255),
+    tolerance: int = 60,
+    with_outline: bool = True,
+) -> list[tuple[int, int, int, int]]:
+    """Trechos que provavelmente faltaram na frase (ex.: emoji em cima de estampa).
+
+    Procura, na faixa das linhas de texto de cada caixa, manchas coloridas ou claras
+    do tamanho de uma letra/emoji, ao lado das letras, que ficaram de fora da máscara.
+    Cada trecho volta como (x0, y0, x1, y1) para o usuário marcar com [corrigir].
+    """
+    H, W = frame_bgr.shape[:2]
+    fixes = [b for b in boxes if is_fix_box(b)]
+    hints: list[tuple[int, int, int, int]] = []
+    for box in boxes:
+        if is_fix_box(box):
+            continue
+        clipped = _clip_box(box, W, H)
+        if clipped is None:
+            continue
+        bx0, by0, bx1, by1 = clipped
+        roi = frame_bgr[by0:by1, bx0:bx1]
+        rh, rw = roi.shape[:2]
+        alpha, _ = _box_alpha(roi, key_rgb, tolerance, with_outline, False, (W, H))
+        letters = (alpha > 0.5).astype(np.uint8)
+        n, _, st, _ = cv2.connectedComponentsWithStats(letters, connectivity=8)
+        big = st[1:, cv2.CC_STAT_HEIGHT][st[1:, cv2.CC_STAT_AREA] >= 20]
+        if len(big) < 1:
+            hints.append((bx0, by0, bx1, by1))  # caixa sem letra nenhuma reconhecida
+            continue
+        lh = float(np.percentile(big, 75))
+        real = [
+            j for j in range(1, n)
+            if st[j, 4] >= 20 and 0.6 * lh <= st[j, 3] <= 1.4 * lh
+        ]
+        if not real:
+            hints.append((bx0, by0, bx1, by1))
+            continue
+        cnt = np.zeros(rh, np.int32)
+        for j in real:
+            cnt[st[j, 1] : st[j, 1] + st[j, 3]] += 1
+        band = cnt >= min(3, len(real))
+        real = [j for j in real if band[st[j, 1] : st[j, 1] + st[j, 3]].any()]
+        lst = st[real]
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        colorful = ((hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 70)).astype(np.uint8)
+        colorful = cv2.morphologyEx(colorful, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        nf, labf, sf, _ = cv2.connectedComponentsWithStats(colorful, connectivity=8)
+        cand = colorful & band[:, None].astype(np.uint8)
+        ne, lab, se, _ = cv2.connectedComponentsWithStats(cand, connectivity=8)
+        for i in range(1, ne):
+            x, y, w, h, a = (int(v) for v in se[i])
+            if a < 0.2 * lh * lh or h < 0.5 * lh or w < 0.4 * lh or w > 3.0 * lh:
+                continue
+            comp = lab[y : y + h, x : x + w] == i
+            if float(alpha[y : y + h, x : x + w][comp].mean()) > 0.3:
+                continue  # já está na máscara
+            cy, cx = y + h / 2.0, x + w / 2.0
+            near = (
+                (np.abs(lst[:, 1] + lst[:, 3] / 2.0 - cy) < lh * 0.7)
+                & (lst[:, 0] + lst[:, 2] > x - 1.2 * lh)
+                & (lst[:, 0] < x + w + 1.2 * lh)
+            )
+            if not near.any():
+                continue
+            half = lh * 0.85
+            hx0, hx1 = int(max(0, min(x, cx - half))), int(min(rw, max(x + w, cx + half)))
+            hy0, hy1 = int(max(0, cy - half)), int(min(rh, cy + half))
+            # a mancha colorida inteira (fora da faixa também) precisa caber quase toda na
+            # janela do emoji; fundo, braço ou estampa grande não viram aviso
+            ids = np.unique(labf[y : y + h, x : x + w][comp])
+            ids = ids[ids > 0]
+            total = float(sum(sf[k, 4] for k in ids))
+            inside = float(np.isin(labf[hy0:hy1, hx0:hx1], ids).sum())
+            if total <= 0 or inside / total < 0.35:
+                continue
+            r = (bx0 + hx0, by0 + hy0, bx0 + hx1, by0 + hy1)
+            covered = any(f[0] <= r[0] and f[1] <= r[1] and f[2] >= r[2] and f[3] >= r[3] for f in fixes)
+            if not covered:
+                hints.append(r)
+    return hints
 
 
 def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray) -> np.ndarray:
@@ -515,7 +623,7 @@ def _box_alpha(
         med_dark = float(np.median([f[0] for f in feats.values()]))
         med_con = float(np.median([f[1] for f in feats.values()]))
         for i, (dr, con) in feats.items():
-            if dr < med_dark * 0.6 and con < med_con * 0.6:
+            if con < med_con * 0.6 or (dr < med_dark * 0.6 and con < med_con * 0.75):
                 bad.append(i)
     # Letras "de verdade" (altura de letra) definem as faixas das linhas da frase.
     # Qualquer mancha fora dessas faixas (estampa acima/abaixo do texto) sai, e manchas
@@ -524,12 +632,13 @@ def _box_alpha(
     real = [i for i in feats if i not in bad_set and lh > 0 and 0.6 * lh <= st[i, 3] <= 1.4 * lh]
     if len(real) >= 3:
         med_area = float(np.median([st[i, 4] for i in real]))
-        band = np.zeros(rh, bool)
+        cnt = np.zeros(rh, np.int32)
         for i in real:
-            band[st[i, 1] : st[i, 1] + st[i, 3]] = True
-        pad = max(2, int(round(lh * 0.15)))
+            cnt[st[i, 1] : st[i, 1] + st[i, 3]] += 1
+        band = cnt >= min(3, len(real))  # linha de texto = várias letras na mesma altura
+        pad = max(2, int(round(lh * 0.5)))  # acentos e pingos ficam um pouco acima
         band = cv2.dilate(band.astype(np.uint8)[:, None], np.ones((2 * pad + 1, 1), np.uint8))[:, 0] > 0
-        for i in feats:
+        for i in range(1, n):
             if i in bad_set:
                 continue
             y, h, a = int(st[i, 1]), int(st[i, 3]), float(st[i, 4])
@@ -633,7 +742,10 @@ def compose(
                 continue
             x0, y0, x1, y1 = clipped
             roi = orig_frame_bgr[y0:y1, x0:x1]
-            alpha_2d, fg = _box_alpha(roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h))
+            if is_fix_box(box):
+                alpha_2d, fg = _fix_alpha(roi.shape[:2]), roi
+            else:
+                alpha_2d, fg = _box_alpha(roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h))
             alpha = alpha_2d[:, :, None]
             out[y0:y1, x0:x1] = (
                 fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
@@ -681,9 +793,12 @@ class ComposeCache:
                 if cached is not None and self._same(cached[0], roi):
                     alpha = cached[1]
                 else:
-                    alpha_2d, _ = _box_alpha(
-                        roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h)
-                    )
+                    if is_fix_box(box):
+                        alpha_2d = _fix_alpha(roi.shape[:2])
+                    else:
+                        alpha_2d, _ = _box_alpha(
+                            roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h)
+                        )
                     alpha = alpha_2d[:, :, None]
                     self.boxes[idx] = (roi.copy(), alpha)
                 out[y0:y1, x0:x1] = (

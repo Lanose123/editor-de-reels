@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -72,6 +72,7 @@ class FrameView(QFrame):
 
     boxesChanged = Signal()
     colorPicked = Signal(tuple)
+    hintsChanged = Signal()
 
     def __init__(self, title: str, editable: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -80,8 +81,10 @@ class FrameView(QFrame):
         self.editable = editable
         self.img: QImage | None = None
         self.frame: np.ndarray | None = None
-        self.boxes: list[tuple[int, int, int, int]] = []
+        self.boxes: list[tuple] = []  # (x0, y0, x1, y1) frase • (x0, y0, x1, y1, 1) correção
+        self.hints: list[tuple[int, int, int, int]] = []  # trechos sugeridos para [corrigir]
         self.whole_mode = False
+        self.fix_mode = False
         self.picking = False
         self.drag_start: QPoint | None = None
         self.drag_now: QPoint | None = None
@@ -137,16 +140,47 @@ class FrameView(QFrame):
         r = self._rect()
         p.drawImage(r, self.img)
 
+        sx = r.width() / max(1, self.img.width())
+        sy = r.height() / max(1, self.img.height())
+        small = p.font()
+        small.setPointSizeF(max(7.0, small.pointSizeF() - 1.5))
         if self.editable and self.boxes:
-            sx = r.width() / max(1, self.img.width())
-            sy = r.height() / max(1, self.img.height())
-            for x0, y0, x1, y1 in self.boxes:
+            for b in self.boxes:
+                x0, y0, x1, y1 = b[:4]
+                fix = core.is_fix_box(b)
                 box_r = QRectF(r.x() + x0 * sx, r.y() + y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy)
-                fill = QColor(PINK if self.whole_mode else YELLOW)
+                col = QColor(ACCENT if fix else (PINK if self.whole_mode else YELLOW))
+                fill = QColor(col)
                 fill.setAlpha(42)
-                p.setPen(QPen(QColor(PINK if self.whole_mode else YELLOW), 2, Qt.PenStyle.DashLine))
+                p.setPen(QPen(col, 2, Qt.PenStyle.SolidLine if fix else Qt.PenStyle.DashLine))
                 p.setBrush(fill)
                 p.drawRoundedRect(box_r, 4, 4)
+                if fix:
+                    p.setFont(small)
+                    p.drawText(QPointF(box_r.x() + 2, box_r.y() - 3), "corrigido")
+                    p.setFont(f)
+        if self.editable and self.hints:
+            p.setFont(small)
+            for x0, y0, x1, y1 in self.hints:
+                box_r = QRectF(r.x() + x0 * sx, r.y() + y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy)
+                col = QColor(RED)
+                p.setPen(QPen(col, 2, Qt.PenStyle.DashLine))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(box_r, 4, 4)
+                label = "[corrigir]"
+                tw = p.fontMetrics().horizontalAdvance(label) + 8
+                th = p.fontMetrics().height() + 2
+                chip = QRectF(box_r.center().x() - tw / 2, box_r.y() - th - 2, tw, th)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(col)
+                p.drawRoundedRect(chip, 4, 4)
+                p.setPen(QColor("#ffffff"))
+                p.drawText(chip, Qt.AlignmentFlag.AlignCenter, label)
+            p.setFont(f)
+        if self.editable and self.fix_mode:
+            p.setPen(QColor(ACCENT))
+            p.drawText(QRect(10, self.height() - 22, self.width() - 20, 18), Qt.AlignmentFlag.AlignHCenter,
+                       "Corrigir: arraste em volta do que faltou (copia a área inteira)")
 
         if self.drag_start is not None and self.drag_now is not None:
             sel = QRectF(self.drag_start, self.drag_now).normalized().intersected(r)
@@ -157,10 +191,30 @@ class FrameView(QFrame):
     def _hit(self, pt: QPoint) -> int:
         vx, vy = self._to_video(pt)
         for i in range(len(self.boxes) - 1, -1, -1):
-            x0, y0, x1, y1 = self.boxes[i]
+            x0, y0, x1, y1 = self.boxes[i][:4]
             if x0 <= vx <= x1 and y0 <= vy <= y1:
                 return i
         return -1
+
+    def _hit_hint(self, pt: QPoint) -> int:
+        r = self._rect()
+        if r.isEmpty() or self.img is None:
+            return -1
+        vx, vy = self._to_video(pt)
+        # inclui a etiqueta [corrigir] logo acima da caixa
+        lab_h = int(24 * self.img.height() / max(1.0, r.height()))
+        for i in range(len(self.hints) - 1, -1, -1):
+            x0, y0, x1, y1 = self.hints[i]
+            if x0 <= vx <= x1 and y0 - lab_h <= vy <= y1:
+                return i
+        return -1
+
+    def accept_hint(self, idx: int) -> None:
+        x0, y0, x1, y1 = self.hints.pop(idx)
+        self.boxes.append((x0, y0, x1, y1, 1))
+        self.hintsChanged.emit()
+        self.boxesChanged.emit()
+        self.update()
 
     def mousePressEvent(self, event) -> None:
         if not self.editable or self.img is None:
@@ -179,12 +233,24 @@ class FrameView(QFrame):
             return
 
         if event.button() == Qt.MouseButton.RightButton:
+            h = self._hit_hint(pt)
+            if h != -1:  # botão direito no aviso = ignorar
+                self.hints.pop(h)
+                self.hintsChanged.emit()
+                self.update()
+                return
             idx = self._hit(pt)
             if idx != -1:
                 self.boxes.pop(idx)
                 self.boxesChanged.emit()
                 self.update()
             return
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            h = self._hit_hint(pt)
+            if h != -1:  # clique no [corrigir] = copiar aquela área inteira
+                self.accept_hint(h)
+                return
 
         if event.button() == Qt.MouseButton.LeftButton and self._rect().contains(pt):
             self.drag_start = pt
@@ -200,7 +266,7 @@ class FrameView(QFrame):
             return
         if self.picking:
             self.setCursor(Qt.CursorShape.CrossCursor)
-        elif self._hit(pt) != -1:
+        elif self._hit_hint(pt) != -1 or self._hit(pt) != -1:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.setCursor(Qt.CursorShape.CrossCursor if self._rect().contains(pt) else Qt.CursorShape.ArrowCursor)
@@ -215,7 +281,11 @@ class FrameView(QFrame):
         x0, x1 = min(p0[0], p1[0]), max(p0[0], p1[0])
         y0, y1 = min(p0[1], p1[1]), max(p0[1], p1[1])
         if abs(x1 - x0) >= 10 and abs(y1 - y0) >= 10:
-            self.boxes.append((x0, y0, x1, y1))
+            self.boxes.append((x0, y0, x1, y1, 1) if self.fix_mode else (x0, y0, x1, y1))
+            self.hints = [
+                hb for hb in self.hints
+                if not (self.fix_mode and x0 <= hb[0] and y0 <= hb[1] and x1 >= hb[2] and y1 >= hb[3])
+            ]
             self.boxesChanged.emit()
         self.update()
 
@@ -226,6 +296,7 @@ class ReelItem:
         self.manual_photo = False
         self.status = "analisando…"
         self.ready = False
+        self.hints: list[tuple[int, int, int, int]] = []
         self.thumb: QIcon = QIcon()
 
 
@@ -512,6 +583,16 @@ class Main(QMainWindow):
         box_btns.addWidget(btn_clr_b)
         cb_lay.addLayout(box_btns)
 
+        self.fix_btn = QPushButton("Corrigir área")
+        self.fix_btn.setCheckable(True)
+        self.fix_btn.setToolTip(
+            "Quando algo da frase sumiu (emoji, letra): ligue e arraste em volta no quadro Original.\n"
+            "A área é copiada inteira. Os avisos [corrigir] em vermelho são sugestões: clique pra aceitar,\n"
+            "botão direito pra ignorar. Botão direito numa caixa apaga a caixa."
+        )
+        self.fix_btn.toggled.connect(self._toggle_fix_mode)
+        cb_lay.addWidget(self.fix_btn)
+
         color_row = QHBoxLayout()
         self.key_btn = QPushButton("Cor das letras")
         self.key_btn.clicked.connect(self.pick_key_color)
@@ -750,6 +831,7 @@ class Main(QMainWindow):
         frame = core.read_frame(item.job.reel, max(0.1, item.job.cut * 0.75))
         if frame is not None:
             item.job.text.boxes = core.auto_text_boxes(frame)
+            item.hints = core.missing_hints(frame, item.job.text.boxes, item.job.text.key_color, item.job.text.tolerance)
             item.thumb = thumb_icon(frame)
         return item
 
@@ -757,7 +839,7 @@ class Main(QMainWindow):
         _, ok = result
         item.ready = ok
         if ok:
-            item.status = "pronto" if item.job.text.boxes else "marque a frase"
+            item.status = self._box_status(item)
         self.refresh_reel_row(item)
         self.update_summary()
         if self.cur is item:
@@ -857,7 +939,8 @@ class Main(QMainWindow):
         name = Path(item.job.reel).stem
         parts = [name]
         if item.ready and item.job.info:
-            parts.append(f"foto até {item.job.cut:.2f}s • {item.job.info.duration:.0f}s total")
+            extra = f" • ⚠ {len(item.hints)} p/ corrigir" if item.hints and item.job.text.mode == "copy" else ""
+            parts.append(f"foto até {item.job.cut:.2f}s • {item.job.info.duration:.0f}s total{extra}")
         else:
             parts.append(item.status)
         mode = self.pairing.currentData() or "ordem"
@@ -932,6 +1015,7 @@ class Main(QMainWindow):
             self.rb_none.setChecked(t.mode == "none")
 
             self.view_orig.boxes = list(t.boxes)
+            self.view_orig.hints = list(item.hints)
             self.view_orig.whole_mode = t.boxed
             self.key_btn.setStyleSheet(color_button_style(t.key_color))
             self.tol.setValue(t.tolerance)
@@ -1039,7 +1123,8 @@ class Main(QMainWindow):
         if self.cur is None:
             return
         self.cur.job.text.boxes = list(self.view_orig.boxes)
-        self.cur.status = "pronto" if self.cur.job.text.boxes else "marque a frase"
+        self.cur.hints = list(self.view_orig.hints)
+        self.cur.status = self._box_status(self.cur)
         self.refresh_reel_row(self.cur)
         self.schedule_preview()
 
@@ -1053,16 +1138,34 @@ class Main(QMainWindow):
         boxes = core.auto_text_boxes(frame)
         if not boxes:
             self.status.setText("Não achei a frase sozinho — arraste em volta dela no quadro Original.")
+        t_s = self.cur.job.text
+        hints = core.missing_hints(frame, boxes, t_s.key_color, t_s.tolerance)
+        if hints:
+            self.status.setText(f"{len(hints)} trecho(s) podem ter ficado de fora — clique em [corrigir] no quadro Original.")
         self.cur.job.text.boxes = boxes
+        self.cur.hints = hints
+        self.view_orig.hints = list(hints)
         self.view_orig.boxes = list(boxes)
         self.view_orig.update()
         self.on_boxes_changed()
+
+    @staticmethod
+    def _box_status(item: ReelItem) -> str:
+        if not item.job.text.boxes:
+            return "marque a frase"
+        return "confira [corrigir]" if item.hints else "pronto"
+
+    def _toggle_fix_mode(self, on: bool) -> None:
+        self.view_orig.fix_mode = on
+        self.view_orig.update()
 
     def clear_boxes(self) -> None:
         if self.cur is None:
             return
         self.cur.job.text.boxes.clear()
+        self.cur.hints.clear()
         self.view_orig.boxes.clear()
+        self.view_orig.hints.clear()
         self.view_orig.update()
         self.on_boxes_changed()
 
