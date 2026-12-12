@@ -444,7 +444,12 @@ def _color_core(roi_bgr: np.ndarray, key_rgb: tuple[int, int, int], tolerance: i
 
 
 def outline_is_dark(frame_bgr: np.ndarray, boxes: list[tuple[int, int, int, int]], key_rgb: tuple[int, int, int], tolerance: int) -> bool:
-    """Decide sozinho se as letras têm contorno/sombra escura em volta (somando todas as caixas)."""
+    """Decide sozinho se as letras têm contorno/sombra escura em volta (somando todas as caixas).
+
+    Mede só em volta das letras de verdade (máscara da frase). Antes media em volta de
+    tudo que era claro na caixa (roupa, parede), e frases com contorno ou sombra
+    eram tidas como "sem contorno", e a cópia saía sem a borda.
+    """
     h, w = frame_bgr.shape[:2]
     dark = total = 0
     for box in boxes:
@@ -453,12 +458,15 @@ def outline_is_dark(frame_bgr: np.ndarray, boxes: list[tuple[int, int, int, int]
             continue
         x0, y0, x1, y1 = clipped
         roi = frame_bgr[y0:y1, x0:x1]
-        core = _color_core(roi, key_rgb, tolerance)
-        ring = cv2.dilate(core, np.ones((5, 5), np.uint8)) & (1 - core)
+        alpha, _ = _box_alpha(roi, key_rgb, tolerance, False, False, (w, h))
+        core = ((alpha > 0.97) & (_color_core(roi, key_rgb, tolerance) > 0)).astype(np.uint8)
+        if not core.any():
+            continue
+        ring = cv2.dilate(core, np.ones((5, 5), np.uint8)) & (1 - cv2.dilate(core, np.ones((3, 3), np.uint8)))
         lum = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-        dark += int(((lum < 70) & (ring > 0)).sum())
+        dark += int(((lum < 95) & (ring > 0)).sum())
         total += int(ring.sum())
-    return total > 0 and dark / total > 0.55
+    return total > 0 and dark / total > 0.35
 
 
 def _clip_box(box: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int, int, int] | None:
