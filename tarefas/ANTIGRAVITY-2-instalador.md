@@ -8,7 +8,7 @@ Um `EditorReels.exe` (PyInstaller, uma pasta) que roda em Windows sem Python ins
 - `start.bat`
 - `.gitignore` (só para ignorar `build/dist/` e `build/work/`)
 
-**Não edite** `core.py`, `app.py`, `ocr.py`, `emojis.py`, `projeto.py`, `processar.py`.
+**Não edite** `core.py`, `app.py` (é das tarefas 0 e 4), `ocr.py`, `emojis.py`, `projeto.py`, `processar.py`.
 
 ## Detalhes
 - Ponto de entrada: `app.py`.

@@ -8,7 +8,7 @@ Criar testes que garantam que a detecção de frase e emojis não piore quando a
 - `pytest.ini`
 - `requirements-dev.txt` (com `pytest`)
 
-**Não edite** `core.py`, `app.py`, `ocr.py`, `emojis.py`, `projeto.py`, `processar.py`. Só importe e chame as funções.
+**Não edite** `core.py`, `app.py` (é das tarefas 0 e 4), `ocr.py`, `emojis.py`, `projeto.py`, `processar.py`. Só importe e chame as funções.
 
 ## O que testar (gere as imagens nos próprios testes com Pillow, sem depender de vídeos)
 1. `core.auto_text_boxes(frame)`:
