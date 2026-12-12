@@ -524,7 +524,7 @@ def missing_hints(
     return hints
 
 
-def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray) -> np.ndarray:
+def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray, rects: list | None = None) -> np.ndarray:
     """Emojis coloridos na mesma linha das letras (o original simplesmente os perdia).
 
     Só aceita manchas coloridas compactas, do tamanho das letras vizinhas, que não
@@ -566,6 +566,8 @@ def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray) -> np.ndarray:
         if not np.any(same & near):
             continue
         out[lab == i] = 1
+        if rects is not None:
+            rects.append((x, y, w, h))
     if out.any():
         filled = out.copy()
         cnts, _ = cv2.findContours(out, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -793,6 +795,13 @@ def phrase_layout(frame_bgr: np.ndarray, box, key_rgb=(255, 255, 255), tolerance
         tops.append(int(np.median(ts)) if ts else a)
     xs0 = min(int(st[j, 0]) for j in real)
     xs1 = max(int(st[j, 0] + st[j, 2]) for j in real)
+    line_x = []
+    for (a, b) in lines:
+        ids = [j for j in real if a - cap * 0.3 <= st[j, 1] + st[j, 3] / 2 <= b + cap * 0.3]
+        if ids:
+            line_x.append((bx0 + min(int(st[j, 0]) for j in ids), bx0 + max(int(st[j, 0] + st[j, 2]) for j in ids)))
+        else:
+            line_x.append((bx0 + xs0, bx0 + xs1))
     pitch = float(np.median(np.diff(tops))) if len(tops) > 1 else cap * 1.45
     ys, xs = np.nonzero(letters)
     color = tuple(int(v) for v in np.median(roi[ys, xs], axis=0)[::-1]) if len(ys) else tuple(key_rgb)
@@ -802,6 +811,8 @@ def phrase_layout(frame_bgr: np.ndarray, box, key_rgb=(255, 255, 255), tolerance
         "cap": cap,
         "pitch": pitch,
         "lines": len(lines),
+        "tops": [by0 + t for t in tops],
+        "line_x": line_x,
         "width": float(xs1 - xs0),
         "outline": bool(outline_is_dark(frame_bgr, [box], key_rgb, tolerance)),
         "color": color,
@@ -825,7 +836,11 @@ def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, lis
         x0, y0, x1, y1 = _clip_box(box, W, H)
         roi = frame_bgr[y0:y1, x0:x1]
         alpha, _ = _box_alpha(roi, settings.key_color, settings.tolerance, False, False, (W, H))
-        lines = ocr.read_lines(ocr.clean_text_image(roi, alpha, settings.key_color, settings.tolerance))
+        # emojis fora da imagem do OCR (o branco dos olhos vira "—" ou "o")
+        letters_m = (alpha > 0.5).astype(np.uint8) & _color_core(roi, settings.key_color, settings.tolerance)
+        em = cv2.dilate(_emoji_mask(roi, letters_m), np.ones((5, 5), np.uint8))
+        ocr_alpha = alpha * (1 - em.astype(np.float32))
+        lines = ocr.read_lines(ocr.clean_text_image(roi, ocr_alpha, settings.key_color, settings.tolerance))
         # calibra o tamanho da fonte pela largura real da linha mais larga
         base = _fit_font_size(lay["cap"])
         size = base
@@ -835,9 +850,70 @@ def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, lis
             if widest > 0:
                 size = int(round(base * min(1.35, max(0.85, lay["width"] / widest))))
         lay["size"] = size
+        lines = _insert_emojis(roi, alpha, (x0, y0), lay, lines, settings)
         texts.append("\n".join(lines))
         layouts.append(lay)
     return "\n\n".join(texts), layouts
+
+
+def _insert_emojis(roi: np.ndarray, alpha: np.ndarray, origin: tuple[int, int], lay: dict,
+                   lines: list[str], settings: TextSettings) -> list[str]:
+    """Reconhece os emojis da frase original e coloca o mais parecido no lugar certo do texto."""
+    import emojis
+
+    if not lines:
+        return lines
+    efont = _emoji_font(64)
+    if efont is None:
+        return lines
+    letters = (alpha > 0.5).astype(np.uint8) & _color_core(roi, settings.key_color, settings.tolerance)
+    rects: list = []
+    emask = _emoji_mask(roi, letters, rects)
+    if not rects:
+        return lines
+    ox, oy = origin
+    tops = lay.get("tops") or [lay["top"]]
+    line_x = lay.get("line_x") or []
+    cap = lay["cap"]
+    found: list[tuple[int, float, str, bool, bool]] = []  # (linha, x, emoji, espaço antes, espaço depois)
+    rh, rw = roi.shape[:2]
+    for (x, y, w, h) in rects:
+        pad = max(1, int(max(w, h) * 0.04))  # recorte justo, como os emojis de referência
+        cx0, cy0, cx1, cy1 = max(0, x - pad), max(0, y - pad), min(rw, x + w + pad), min(rh, y + h + pad)
+        crop = cv2.cvtColor(roi[cy0:cy1, cx0:cx1], cv2.COLOR_BGR2RGB)
+        a = (emask[cy0:cy1, cx0:cx1] * 255).astype(np.uint8)
+        side = max(crop.shape[0], crop.shape[1])
+        sq = np.zeros((side, side, 4), np.uint8)
+        oy2, ox2 = (side - crop.shape[0]) // 2, (side - crop.shape[1]) // 2
+        sq[oy2 : oy2 + crop.shape[0], ox2 : ox2 + crop.shape[1], :3] = crop
+        sq[oy2 : oy2 + crop.shape[0], ox2 : ox2 + crop.shape[1], 3] = a
+        m = emojis.match(sq, efont)
+        if m is None or m[1] > emojis.MATCH_MAX:
+            continue
+        cy = oy + y + h / 2.0
+        k = int(np.argmin([abs(cy - (t + cap / 2.0)) for t in tops]))
+        k = min(k, len(lines) - 1)
+        ex0, ex1 = ox + x, ox + x + w
+        lx0, lx1 = line_x[k] if k < len(line_x) else (ex0, ex1)
+        found.append((k, (ex0 + ex1) / 2.0, m[0], ex0 - lx0, lx1 - ex1))
+    out = list(lines)
+    for k, cx, e, _, _ in sorted(found, key=lambda f: -f[1]):  # da direita p/ esquerda
+        line = out[k]
+        x0l, x1l = line_x[k] if k < len(line_x) else (cx, cx)
+        if cx >= x1l - cap * 0.2 or not line:
+            out[k] = (line + ("" if line.endswith((".", "!", "?")) or not line else " ") + e).strip()
+        elif cx <= x0l + cap * 0.2:
+            out[k] = e + " " + line
+        else:
+            f = (cx - x0l) / max(1.0, x1l - x0l)
+            pos = int(round(f * len(line)))
+            spaces = [i for i, ch in enumerate(line) if ch == " "]
+            if spaces:
+                pos = min(spaces, key=lambda i: abs(i - pos))
+                out[k] = line[:pos] + " " + e + line[pos:]
+            else:
+                out[k] = line[:pos] + e + line[pos:]
+    return out
 
 
 def _fit_font_size(cap_px: float) -> int:

@@ -7,9 +7,10 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -33,12 +34,17 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSplitter,
+    QTabWidget,
     QTextEdit,
+    QToolButton,
+    QWidgetAction,
+    QGridLayout,
     QVBoxLayout,
     QWidget,
 )
 
 import core
+import emojis
 from ui_common import (
     ACCENT,
     APP_NAME,
@@ -66,6 +72,39 @@ PAIRING = [
     ("aleatoria", "Aleatória"),
     ("todas", "Todas as combinações"),
 ]
+
+
+def emoji_button(editor: QTextEdit, parent: QWidget) -> QPushButton:
+    """Botão "😀 Emojis": abre um painel com emojis por categoria; clique insere no texto."""
+    btn = QPushButton("😀 Emojis")
+    btn.setToolTip("Escolher um emoji para colocar no texto (onde está o cursor)")
+    menu = QMenu(btn)
+    tabs = QTabWidget()
+    emoji_font = QFont("Segoe UI Emoji")
+    emoji_font.setPointSize(15)
+    for name, txt in emojis.CATEGORIES:
+        page = QWidget()
+        grid = QGridLayout(page)
+        grid.setSpacing(2)
+        grid.setContentsMargins(4, 4, 4, 4)
+        for i, e in enumerate(txt.split()):
+            b = QToolButton()
+            b.setText(e)
+            b.setFont(emoji_font)
+            b.setAutoRaise(True)
+            b.setFixedSize(36, 36)
+            b.clicked.connect(lambda _=False, e=e: (editor.insertPlainText(e), editor.setFocus(), menu.close()))
+            grid.addWidget(b, i // 10, i % 10)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        scroll.setMinimumSize(400, 230)
+        tabs.addTab(scroll, name)
+    act = QWidgetAction(menu)
+    act.setDefaultWidget(tabs)
+    menu.addAction(act)
+    btn.setMenu(menu)
+    return btn
 
 
 def _read_phrase_into(ts: core.TextSettings, frame: np.ndarray, force: bool = False) -> None:
@@ -420,7 +459,7 @@ class Main(QMainWindow):
         btn_clr_r = QPushButton("Limpar")
         btn_clr_r.clicked.connect(self.clear_reels)
         btn_del_r = QPushButton("Remover")
-        btn_del_r.setToolTip("Remove só o Reels selecionado (tecla Delete ou botão direito)")
+        btn_del_r.setToolTip("Remove os Reels selecionados (Ctrl/Shift+clique pra vários, tecla Delete ou botão direito)")
         btn_del_r.clicked.connect(self.remove_current_reel)
         r_hdr.addWidget(btn_add_r, 1)
         r_hdr.addWidget(btn_del_r)
@@ -434,8 +473,8 @@ class Main(QMainWindow):
         self.reel_list.currentRowChanged.connect(self.on_select_reel)
         self.reel_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.reel_list.customContextMenuRequested.connect(self._reel_menu)
-        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.reel_list, self.remove_current_reel,
-                  context=Qt.ShortcutContext.WidgetShortcut)
+        self.reel_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.reel_list.installEventFilter(self)
         left_col.addWidget(self.reel_list, 1)
 
         pl = QLabel("Fotos novas da modelo")
@@ -448,7 +487,7 @@ class Main(QMainWindow):
         btn_clr_p = QPushButton("Limpar")
         btn_clr_p.clicked.connect(self.clear_photos)
         btn_del_p = QPushButton("Remover")
-        btn_del_p.setToolTip("Remove só a foto selecionada (tecla Delete ou botão direito)")
+        btn_del_p.setToolTip("Remove as fotos selecionadas (Ctrl/Shift+clique pra várias, tecla Delete ou botão direito)")
         btn_del_p.clicked.connect(self.remove_current_photo)
         p_hdr.addWidget(btn_add_p, 1)
         p_hdr.addWidget(btn_del_p)
@@ -463,8 +502,8 @@ class Main(QMainWindow):
         self.photo_list.itemDoubleClicked.connect(self.use_photo_on_current)
         self.photo_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.photo_list.customContextMenuRequested.connect(self._photo_menu)
-        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.photo_list, self.remove_current_photo,
-                  context=Qt.ShortcutContext.WidgetShortcut)
+        self.photo_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.photo_list.installEventFilter(self)
         left_col.addWidget(self.photo_list, 1)
 
         tip = QLabel("Dica: arraste vídeos e fotos direto pra janela.\nDuplo clique numa foto = usar no Reels atual.")
@@ -654,6 +693,7 @@ class Main(QMainWindow):
         btn_reread.setToolTip("Lê a frase de novo nas caixas marcadas (depois de mudar as caixas).")
         btn_reread.clicked.connect(self.reread_phrase)
         phrase_row.addWidget(self.rewrite_cb, 1)
+        phrase_row.addWidget(emoji_button(self.phrase_edit, self))
         phrase_row.addWidget(btn_reread)
         cb_lay.addLayout(phrase_row)
 
@@ -689,6 +729,10 @@ class Main(QMainWindow):
         self.text_edit.setPlaceholderText("Digite a frase aqui…")
         self.text_edit.textChanged.connect(self.on_setting)
         wb_lay.addWidget(self.text_edit)
+        em_row = QHBoxLayout()
+        em_row.addStretch(1)
+        em_row.addWidget(emoji_button(self.text_edit, self))
+        wb_lay.addLayout(em_row)
 
         self.font_size = SliderRow("Tamanho da letra", 20, 110, 54, step=2)
         self.font_size.s.valueChanged.connect(self.on_setting)
@@ -941,57 +985,91 @@ class Main(QMainWindow):
         li = self.reel_list.itemAt(pos)
         if li is None:
             return
-        self.reel_list.setCurrentItem(li)
+        if not li.isSelected():
+            self.reel_list.setCurrentItem(li)
         menu = QMenu(self)
-        menu.addAction("Remover este Reels", self.remove_current_reel)
+        n = len(self.reel_list.selectedItems())
+        menu.addAction("Remover este Reels" if n <= 1 else f"Remover {n} Reels", self.remove_current_reel)
         menu.exec(self.reel_list.viewport().mapToGlobal(pos))
 
     def _photo_menu(self, pos) -> None:
         li = self.photo_list.itemAt(pos)
         if li is None:
             return
-        self.photo_list.setCurrentItem(li)
+        if not li.isSelected():
+            self.photo_list.setCurrentItem(li)
         menu = QMenu(self)
         menu.addAction("Usar no Reels selecionado", lambda: self.use_photo_on_current(li))
-        menu.addAction("Remover esta foto", self.remove_current_photo)
+        n = len(self.photo_list.selectedItems())
+        menu.addAction("Remover esta foto" if n <= 1 else f"Remover {n} fotos", self.remove_current_photo)
         menu.exec(self.photo_list.viewport().mapToGlobal(pos))
 
+    @staticmethod
+    def _picked_rows(lw: QListWidget) -> list[int]:
+        rows = sorted({lw.row(li) for li in lw.selectedItems()})
+        if not rows and lw.currentRow() >= 0:
+            rows = [lw.currentRow()]
+        return rows
+
+    def eventFilter(self, obj, ev) -> bool:
+        if ev.type() == QEvent.Type.KeyPress and ev.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            if obj is self.reel_list:
+                self.remove_current_reel()
+                return True
+            if obj is self.photo_list:
+                self.remove_current_photo()
+                return True
+        return super().eventFilter(obj, ev)
+
     def remove_current_reel(self) -> None:
-        """Remove só o Reels selecionado da lista (o arquivo não é apagado)."""
+        """Remove os Reels selecionados da lista (os arquivos não são apagados)."""
         if self.exporting:
             return
-        row = self.reel_list.currentRow()
-        if not (0 <= row < len(self.items)):
+        rows = [r for r in self._picked_rows(self.reel_list) if 0 <= r < len(self.items)]
+        if not rows:
+            self.status.setText("Clique num Reels da lista pra remover.")
             return
-        self.items.pop(row)
         self.reel_list.blockSignals(True)
-        self.reel_list.takeItem(row)
+        for row in reversed(rows):
+            self.items.pop(row)
+            self.reel_list.takeItem(row)
         self.reel_list.blockSignals(False)
-        if self.items:
-            new_row = min(row, len(self.items) - 1)
-            self.reel_list.setCurrentRow(new_row)
-            self.on_select_reel(new_row)
-        else:
+        if not self.items:
             self.clear_reels()
             return
+        new_row = min(rows[0], len(self.items) - 1)
+        self.reel_list.clearSelection()
+        self.reel_list.setCurrentRow(new_row)
+        self.on_select_reel(new_row)
         self.assign_photos()
+        self.update_summary()
 
     def remove_current_photo(self) -> None:
-        """Remove só a foto selecionada da lista (o arquivo não é apagado)."""
+        """Remove as fotos selecionadas da lista (os arquivos não são apagados)."""
         if self.exporting:
             return
-        row = self.photo_list.currentRow()
-        if not (0 <= row < len(self.photos)):
+        rows = [r for r in self._picked_rows(self.photo_list) if 0 <= r < len(self.photos)]
+        if not rows:
+            self.status.setText("Clique numa foto da lista pra remover.")
             return
-        path = self.photos.pop(row)
-        self.photo_list.takeItem(row)
+        gone = set()
+        for row in reversed(rows):
+            gone.add(self.photos.pop(row))
+            self.photo_list.takeItem(row)
+        for p in gone:
+            if p not in self.photos:
+                self.photo_cache.pop(p, None)
         for it in self.items:
-            if it.job.photo == path:
+            if it.job.photo in gone:
                 it.manual_photo = False
                 it.job.photo = ""
+        self.photo_list.clearSelection()
+        if self.photos:
+            self.photo_list.setCurrentRow(min(rows[0], len(self.photos) - 1))
         self.assign_photos()
         if self.cur is not None:
             self.load_current()
+        self.update_summary()
 
     def clear_photos(self) -> None:
         if self.exporting:
