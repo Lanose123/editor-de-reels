@@ -163,4 +163,64 @@ def _tidy(s: str) -> str:
     s = " ".join(s.split())
     # aspas tipográficas que o OCR costuma trocar
     s = s.replace("''", '"').replace("``", '"')
-    return re.sub(r"[A-Za-zÀ-ÿ]+", _fix_word, s)
+    s = re.sub(r"[A-Za-zÀ-ÿ]+", _fix_word, s)
+    s = re.sub(r"[A-Za-zÀ-ÿ]{6,}", _split_glued, s)
+    # "olha Isso": i maiúsculo no meio da frase quase sempre é "i" lido errado
+    return re.sub(r"(?<=[a-zà-ÿ] )I[a-zà-ÿ]{2,}", _lower_i, s)
+
+
+def _lower_i(m: re.Match) -> str:
+    w = m.group(0)
+    z = _zipf()
+    common = {"isso", "isto", "ir", "indo", "igual", "ideia", "inteira", "inteiro", "irmã", "irmão"}
+    if w.lower() in common or (z and z(w.lower()) >= 4.5):
+        return w.lower()
+    return w
+
+
+_ZIPF = None
+
+
+def _zipf():
+    """Frequência das palavras em português (pacote opcional wordfreq)."""
+    global _ZIPF
+    if _ZIPF is None:
+        try:
+            from wordfreq import zipf_frequency
+
+            _ZIPF = lambda w: zipf_frequency(w, "pt")  # noqa: E731
+        except Exception:
+            _ZIPF = False
+    return _ZIPF
+
+
+_SHORT_OK = {"a", "e", "é", "o"}
+
+
+def _split_glued(m: re.Match) -> str:
+    """Separa palavras que o OCR grudou ("seeucurtir" -> "se eu curtir")."""
+    w = m.group(0)
+    z = _zipf()
+    if not z or z(w.lower()) > 0:
+        return w
+    low = w.lower()
+    n = len(low)
+    best: list = [None] * (n + 1)  # best[i] = (pontos, pedaços) para low[:i]
+    best[0] = (0.0, [])
+    for i in range(1, n + 1):
+        for j in range(max(0, i - 15), i):
+            if best[j] is None:
+                continue
+            piece = low[j:i]
+            f = z(piece)
+            if len(piece) == 1 and piece not in _SHORT_OK:
+                continue
+            if f < (3.0 if len(piece) >= 3 else 4.5):
+                continue
+            cost = 7.6 if len(piece) == 1 else 5.0  # menos pedaços = melhor; letra solta só se precisar
+            cand = (best[j][0] + f - cost, best[j][1] + [w[j:i]])
+            if best[i] is None or cand[0] > best[i][0]:
+                best[i] = cand
+    if best[n] is None or len(best[n][1]) > 4 or best[n][0] <= 0:
+        return w
+    return " ".join(best[n][1])
