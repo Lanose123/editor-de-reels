@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -418,7 +419,11 @@ class Main(QMainWindow):
         btn_add_r.clicked.connect(self.add_reels_dialog)
         btn_clr_r = QPushButton("Limpar")
         btn_clr_r.clicked.connect(self.clear_reels)
+        btn_del_r = QPushButton("Remover")
+        btn_del_r.setToolTip("Remove só o Reels selecionado (tecla Delete ou botão direito)")
+        btn_del_r.clicked.connect(self.remove_current_reel)
         r_hdr.addWidget(btn_add_r, 1)
+        r_hdr.addWidget(btn_del_r)
         r_hdr.addWidget(btn_clr_r)
         left_col.addLayout(r_hdr)
 
@@ -427,6 +432,10 @@ class Main(QMainWindow):
         self.reel_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.reel_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.reel_list.currentRowChanged.connect(self.on_select_reel)
+        self.reel_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.reel_list.customContextMenuRequested.connect(self._reel_menu)
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.reel_list, self.remove_current_reel,
+                  context=Qt.ShortcutContext.WidgetShortcut)
         left_col.addWidget(self.reel_list, 1)
 
         pl = QLabel("Fotos novas da modelo")
@@ -438,7 +447,11 @@ class Main(QMainWindow):
         btn_add_p.clicked.connect(self.add_photos_dialog)
         btn_clr_p = QPushButton("Limpar")
         btn_clr_p.clicked.connect(self.clear_photos)
+        btn_del_p = QPushButton("Remover")
+        btn_del_p.setToolTip("Remove só a foto selecionada (tecla Delete ou botão direito)")
+        btn_del_p.clicked.connect(self.remove_current_photo)
         p_hdr.addWidget(btn_add_p, 1)
+        p_hdr.addWidget(btn_del_p)
         p_hdr.addWidget(btn_clr_p)
         left_col.addLayout(p_hdr)
 
@@ -448,6 +461,10 @@ class Main(QMainWindow):
         self.photo_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.photo_list.setToolTip("Duplo clique: usar esta foto no Reels selecionado")
         self.photo_list.itemDoubleClicked.connect(self.use_photo_on_current)
+        self.photo_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.photo_list.customContextMenuRequested.connect(self._photo_menu)
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.photo_list, self.remove_current_photo,
+                  context=Qt.ShortcutContext.WidgetShortcut)
         left_col.addWidget(self.photo_list, 1)
 
         tip = QLabel("Dica: arraste vídeos e fotos direto pra janela.\nDuplo clique numa foto = usar no Reels atual.")
@@ -919,6 +936,62 @@ class Main(QMainWindow):
         self.view_orig.boxes = []
         self.settings_box.setEnabled(False)
         self.update_summary()
+
+    def _reel_menu(self, pos) -> None:
+        li = self.reel_list.itemAt(pos)
+        if li is None:
+            return
+        self.reel_list.setCurrentItem(li)
+        menu = QMenu(self)
+        menu.addAction("Remover este Reels", self.remove_current_reel)
+        menu.exec(self.reel_list.viewport().mapToGlobal(pos))
+
+    def _photo_menu(self, pos) -> None:
+        li = self.photo_list.itemAt(pos)
+        if li is None:
+            return
+        self.photo_list.setCurrentItem(li)
+        menu = QMenu(self)
+        menu.addAction("Usar no Reels selecionado", lambda: self.use_photo_on_current(li))
+        menu.addAction("Remover esta foto", self.remove_current_photo)
+        menu.exec(self.photo_list.viewport().mapToGlobal(pos))
+
+    def remove_current_reel(self) -> None:
+        """Remove só o Reels selecionado da lista (o arquivo não é apagado)."""
+        if self.exporting:
+            return
+        row = self.reel_list.currentRow()
+        if not (0 <= row < len(self.items)):
+            return
+        self.items.pop(row)
+        self.reel_list.blockSignals(True)
+        self.reel_list.takeItem(row)
+        self.reel_list.blockSignals(False)
+        if self.items:
+            new_row = min(row, len(self.items) - 1)
+            self.reel_list.setCurrentRow(new_row)
+            self.on_select_reel(new_row)
+        else:
+            self.clear_reels()
+            return
+        self.assign_photos()
+
+    def remove_current_photo(self) -> None:
+        """Remove só a foto selecionada da lista (o arquivo não é apagado)."""
+        if self.exporting:
+            return
+        row = self.photo_list.currentRow()
+        if not (0 <= row < len(self.photos)):
+            return
+        path = self.photos.pop(row)
+        self.photo_list.takeItem(row)
+        for it in self.items:
+            if it.job.photo == path:
+                it.manual_photo = False
+                it.job.photo = ""
+        self.assign_photos()
+        if self.cur is not None:
+            self.load_current()
 
     def clear_photos(self) -> None:
         if self.exporting:
