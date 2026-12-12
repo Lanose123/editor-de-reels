@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Editor de Reels — Downloader</title>
+  <style>
+    :root {
+      --bg: #1C1D20;
+      --surf: #25262A;
+      --surf2: #303136;
+      --border: #3D3F45;
+      --viewer: #141517;
+      --text: #ECECEE;
+      --muted: #9A9CA4;
+      --accent: #3D6BFF;
+      --accent-hover: #5B82FF;
+      --lime: #3FBF7F;
+      --red: #EF5B5B;
+    }
+    * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+    body {
+      margin: 0;
+      width: 390px;
+      background: var(--bg);
+      color: var(--text);
+      padding: 14px;
+      font-size: 13px;
+    }
+    .hdr {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .logo {
+      width: 34px; height: 34px;
+      background: var(--accent);
+      border-radius: 9px;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 15px; color: #fff;
+    }
+    .title { font-weight: 700; font-size: 15px; }
+    .sub { font-size: 11.5px; color: var(--muted); }
+    .card {
+      background: var(--surf);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .between { justify-content: space-between; }
+    button {
+      background: var(--surf2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 11px;
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #3A3C42; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    select, input[type="number"] {
+      background: var(--viewer);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+    input[type="number"] { width: 96px; text-align: right; }
+    .list {
+      background: var(--viewer);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      max-height: 230px;
+      overflow-y: auto;
+      padding: 6px;
+      margin-top: 8px;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 6px;
+      border-radius: 6px;
+    }
+    .item:hover { background: var(--surf2); }
+    .item img {
+      width: 34px; height: 46px;
+      object-fit: cover;
+      border-radius: 4px;
+      background: var(--surf2);
+    }
+    .item .meta { flex: 1; min-width: 0; }
+    .item .code {
+      font-weight: 600;
+      font-size: 12px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .item .kind { font-size: 11px; color: var(--muted); }
+    .pbar-wrap {
+      height: 10px;
+      background: var(--viewer);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      margin: 8px 0 4px;
+    }
+    .pbar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+    .status { font-size: 11.5px; color: var(--muted); }
+    .ok { color: var(--lime); }
+    .err { color: var(--red); }
+    .empty { text-align: center; color: var(--muted); padding: 24px 8px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="logo">▶</div>
+    <div>
+      <div class="title">Downloader de Reels</div>
+      <div class="sub" id="profileLabel">Abra um perfil no Instagram…</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row between" style="margin-bottom: 8px;">
+      <span class="sub">Quantidade máxima (até 1000):</span>
+      <input id="maxItems" type="number" min="1" max="1000" value="100" />
+    </div>
+    <div class="row">
+      <button id="btnVisible" style="flex: 1;">Coletar visíveis</button>
+      <button id="btnScroll" class="primary" style="flex: 1;">Rolar e coletar</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row between">
+      <span id="countLabel" style="font-weight: 600;">0 vídeos encontrados</span>
+      <div class="row" style="gap: 4px;">
+        <button id="btnAll" style="padding: 4px 8px; font-size: 11px;">Todos</button>
+        <button id="btnNone" style="padding: 4px 8px; font-size: 11px;">Nenhum</button>
+      </div>
+    </div>
+    <div class="list" id="videoList">
+      <div class="empty">Clique em "Coletar visíveis" ou "Rolar e coletar" na página do perfil.</div>
+    </div>
+  </div>
+
+  <div class="row" style="gap: 8px;">
+    <button id="btnDownload" class="primary" style="flex: 1;" disabled>Baixar selecionados (0)</button>
+    <button id="btnCancel" style="display: none;">Cancelar</button>
+  </div>
+
+  <div class="pbar-wrap" id="pbarWrap" style="display: none;">
+    <div class="pbar" id="pbar"></div>
+  </div>
+  <div class="status" id="statusLabel" style="margin-top: 6px;">Pronto • salva em Downloads/EditorReels/&lt;perfil&gt;</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

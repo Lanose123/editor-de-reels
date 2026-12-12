@@ -1,0 +1,1338 @@
+"""Editor de Reels em massa — interface gráfica (PySide6)."""
+from __future__ import annotations
+
+import copy
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QSplitter,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+import core
+from ui_common import (
+    ACCENT,
+    APP_NAME,
+    BORDER,
+    DEFAULTS,
+    FAINT,
+    LIME,
+    MUTED,
+    PINK,
+    RED,
+    STYLESHEET,
+    TEXT,
+    YELLOW,
+    SliderRow,
+    Worker,
+    card,
+    load_config,
+    save_config,
+    thumb_icon,
+    to_qimage,
+)
+
+PAIRING = [
+    ("ordem", "Na ordem (1 foto por Reels)"),
+    ("aleatoria", "Aleatória"),
+    ("todas", "Todas as combinações"),
+]
+
+
+class FrameView(QFrame):
+    """Mostra um quadro do vídeo. No original permite marcar áreas da frase e usar conta-gotas."""
+
+    boxesChanged = Signal()
+    colorPicked = Signal(tuple)
+
+    def __init__(self, title: str, editable: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("viewer")
+        self.title = title
+        self.editable = editable
+        self.img: QImage | None = None
+        self.frame: np.ndarray | None = None
+        self.boxes: list[tuple[int, int, int, int]] = []
+        self.whole_mode = False
+        self.picking = False
+        self.drag_start: QPoint | None = None
+        self.drag_now: QPoint | None = None
+        self.setMinimumSize(140, 220)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMouseTracking(True)
+
+    def set_frame(self, frame: np.ndarray | None) -> None:
+        self.frame = frame
+        self.img = to_qimage(frame) if frame is not None else None
+        self.update()
+
+    def _rect(self) -> QRectF:
+        if self.img is None or self.img.isNull():
+            return QRectF()
+        avail_w = max(1, self.width() - 16)
+        avail_h = max(1, self.height() - 34)
+        scale = min(avail_w / self.img.width(), avail_h / self.img.height())
+        w = self.img.width() * scale
+        h = self.img.height() * scale
+        x = (self.width() - w) / 2.0
+        y = 26.0 + (avail_h - h) / 2.0
+        return QRectF(x, y, w, h)
+
+    def _to_video(self, pt: QPoint) -> tuple[int, int]:
+        r = self._rect()
+        if r.isEmpty() or self.img is None:
+            return (0, 0)
+        rx = min(1.0, max(0.0, (pt.x() - r.x()) / r.width()))
+        ry = min(1.0, max(0.0, (pt.y() - r.y()) / r.height()))
+        return (int(round(rx * self.img.width())), int(round(ry * self.img.height())))
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        f = p.font()
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor(YELLOW if self.picking else MUTED))
+        header = "Clique numa letra da frase pra pegar a cor" if self.picking else self.title
+        p.drawText(QRect(10, 4, self.width() - 20, 20), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, header)
+
+        if self.img is None or self.img.isNull():
+            f.setBold(False)
+            p.setFont(f)
+            p.setPen(QColor(FAINT))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Adicione Reels para começar")
+            return
+
+        r = self._rect()
+        p.drawImage(r, self.img)
+
+        if self.editable and self.boxes:
+            sx = r.width() / max(1, self.img.width())
+            sy = r.height() / max(1, self.img.height())
+            for x0, y0, x1, y1 in self.boxes:
+                box_r = QRectF(r.x() + x0 * sx, r.y() + y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy)
+                fill = QColor(PINK if self.whole_mode else YELLOW)
+                fill.setAlpha(42)
+                p.setPen(QPen(QColor(PINK if self.whole_mode else YELLOW), 2, Qt.PenStyle.DashLine))
+                p.setBrush(fill)
+                p.drawRoundedRect(box_r, 4, 4)
+
+        if self.drag_start is not None and self.drag_now is not None:
+            sel = QRectF(self.drag_start, self.drag_now).normalized().intersected(r)
+            p.setPen(QPen(QColor(ACCENT), 2, Qt.PenStyle.SolidLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(sel)
+
+    def _hit(self, pt: QPoint) -> int:
+        vx, vy = self._to_video(pt)
+        for i in range(len(self.boxes) - 1, -1, -1):
+            x0, y0, x1, y1 = self.boxes[i]
+            if x0 <= vx <= x1 and y0 <= vy <= y1:
+                return i
+        return -1
+
+    def mousePressEvent(self, event) -> None:
+        if not self.editable or self.img is None:
+            return
+        pt = event.position().toPoint()
+        if self.picking and event.button() == Qt.MouseButton.LeftButton:
+            if self._rect().contains(pt) and self.frame is not None:
+                vx, vy = self._to_video(pt)
+                vx = min(self.frame.shape[1] - 1, max(0, vx))
+                vy = min(self.frame.shape[0] - 1, max(0, vy))
+                b, g, r = (int(v) for v in self.frame[vy, vx])
+                self.picking = False
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+                self.colorPicked.emit((r, g, b))
+                self.update()
+            return
+
+        if event.button() == Qt.MouseButton.RightButton:
+            idx = self._hit(pt)
+            if idx != -1:
+                self.boxes.pop(idx)
+                self.boxesChanged.emit()
+                self.update()
+            return
+
+        if event.button() == Qt.MouseButton.LeftButton and self._rect().contains(pt):
+            self.drag_start = pt
+            self.drag_now = pt
+
+    def mouseMoveEvent(self, event) -> None:
+        pt = event.position().toPoint()
+        if self.drag_start is not None:
+            self.drag_now = pt
+            self.update()
+            return
+        if not self.editable:
+            return
+        if self.picking:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif self._hit(pt) != -1:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.CrossCursor if self._rect().contains(pt) else Qt.CursorShape.ArrowCursor)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self.drag_start is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        p0 = self._to_video(self.drag_start)
+        p1 = self._to_video(event.position().toPoint())
+        self.drag_start = None
+        self.drag_now = None
+        x0, x1 = min(p0[0], p1[0]), max(p0[0], p1[0])
+        y0, y1 = min(p0[1], p1[1]), max(p0[1], p1[1])
+        if abs(x1 - x0) >= 10 and abs(y1 - y0) >= 10:
+            self.boxes.append((x0, y0, x1, y1))
+            self.boxesChanged.emit()
+        self.update()
+
+
+class ReelItem:
+    def __init__(self, path: str) -> None:
+        self.job = core.Job(reel=path)
+        self.manual_photo = False
+        self.status = "analisando…"
+        self.ready = False
+        self.thumb: QIcon = QIcon()
+
+
+def color_button_style(rgb: tuple[int, int, int]) -> str:
+    r, g, b = rgb
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    fg = "#000" if lum > 150 else "#fff"
+    return f"background: rgb({r},{g},{b}); color: {fg}; border: 1px solid {BORDER}; font-weight: 700;"
+
+
+class Main(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cfg = load_config()
+        self.pool = QThreadPool.globalInstance()
+        self.items: list[ReelItem] = []
+        self.photos: list[str] = []
+        self.cur: ReelItem | None = None
+        self.photo_cache: dict[str, np.ndarray] = {}
+        self.preview_id = 0
+        self.preview_busy = False
+        self.preview_again = False
+        self.exporting = False
+        self.cancel_flag = False
+        self.loading_ui = False
+        self._workers: set[Worker] = set()
+
+        self.setWindowTitle(APP_NAME)
+        self.setAcceptDrops(True)
+        self.setMinimumSize(920, 600)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.resize(min(1380, int(avail.width() * 0.92)), min(860, int(avail.height() * 0.90)))
+        else:
+            self.resize(1280, 780)
+
+        central = QWidget()
+        central.setObjectName("central")
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        root.addWidget(self._build_sidebar())
+
+        page = QWidget()
+        page.setObjectName("page")
+        page_lay = QVBoxLayout(page)
+        page_lay.setContentsMargins(18, 16, 18, 14)
+        page_lay.setSpacing(12)
+        root.addWidget(page, 1)
+
+        # Header
+        hdr = QHBoxLayout()
+        title_col = QVBoxLayout()
+        h1 = QLabel("Trocar foto dos Reels")
+        h1.setObjectName("h1")
+        sub = QLabel("troca a foto do começo • mantém frase, música e vídeo • sai sem metadados")
+        sub.setObjectName("muted")
+        title_col.addWidget(h1)
+        title_col.addWidget(sub)
+        hdr.addLayout(title_col)
+        hdr.addStretch()
+
+        pair_lbl = QLabel("Distribuir fotos:")
+        pair_lbl.setObjectName("muted")
+        self.pairing = QComboBox()
+        for key, label in PAIRING:
+            self.pairing.addItem(label, key)
+        idx = max(0, self.pairing.findData(self.cfg.get("pairing", "ordem")))
+        self.pairing.setCurrentIndex(idx)
+        self.pairing.currentIndexChanged.connect(self.on_pairing)
+        hdr.addWidget(pair_lbl)
+        hdr.addWidget(self.pairing)
+        page_lay.addLayout(hdr)
+
+        # Main 3-column responsive splitter
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setChildrenCollapsible(False)
+        body.setHandleWidth(8)
+        page_lay.addWidget(body, 1)
+
+        # Left column: Reels + Photos lists
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(8)
+        left_wrap = QWidget()
+        left_wrap.setMinimumWidth(220)
+        left_wrap.setMaximumWidth(360)
+        left_wrap.setLayout(left_col)
+        body.addWidget(left_wrap)
+
+        rl = QLabel("Reels originais")
+        rl.setObjectName("section")
+        left_col.addWidget(rl)
+        r_hdr = QHBoxLayout()
+        r_hdr.setSpacing(6)
+        btn_add_r = QPushButton("+ Adicionar")
+        btn_add_r.clicked.connect(self.add_reels_dialog)
+        btn_clr_r = QPushButton("Limpar")
+        btn_clr_r.clicked.connect(self.clear_reels)
+        r_hdr.addWidget(btn_add_r, 1)
+        r_hdr.addWidget(btn_clr_r)
+        left_col.addLayout(r_hdr)
+
+        self.reel_list = QListWidget()
+        self.reel_list.setIconSize(QSize(38, 52))
+        self.reel_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.reel_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.reel_list.currentRowChanged.connect(self.on_select_reel)
+        left_col.addWidget(self.reel_list, 1)
+
+        pl = QLabel("Fotos novas da modelo")
+        pl.setObjectName("section")
+        left_col.addWidget(pl)
+        p_hdr = QHBoxLayout()
+        p_hdr.setSpacing(6)
+        btn_add_p = QPushButton("+ Adicionar")
+        btn_add_p.clicked.connect(self.add_photos_dialog)
+        btn_clr_p = QPushButton("Limpar")
+        btn_clr_p.clicked.connect(self.clear_photos)
+        p_hdr.addWidget(btn_add_p, 1)
+        p_hdr.addWidget(btn_clr_p)
+        left_col.addLayout(p_hdr)
+
+        self.photo_list = QListWidget()
+        self.photo_list.setIconSize(QSize(38, 52))
+        self.photo_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.photo_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.photo_list.setToolTip("Duplo clique: usar esta foto no Reels selecionado")
+        self.photo_list.itemDoubleClicked.connect(self.use_photo_on_current)
+        left_col.addWidget(self.photo_list, 1)
+
+        tip = QLabel("Dica: arraste vídeos e fotos direto pra janela.\nDuplo clique numa foto = usar no Reels atual.")
+        tip.setObjectName("cap")
+        tip.setWordWrap(True)
+        left_col.addWidget(tip)
+
+        # Center column: Previews + timeline + export
+        center_wrap = QWidget()
+        center_wrap.setMinimumWidth(340)
+        center_col = QVBoxLayout(center_wrap)
+        center_col.setContentsMargins(0, 0, 0, 0)
+        center_col.setSpacing(10)
+        body.addWidget(center_wrap)
+
+        viewers = QHBoxLayout()
+        viewers.setSpacing(10)
+        self.view_orig = FrameView("Original: arraste pra marcar a frase", editable=True)
+        self.view_orig.boxesChanged.connect(self.on_boxes_changed)
+        self.view_orig.colorPicked.connect(self.on_color_picked)
+        self.view_res = FrameView("Resultado", editable=False)
+        viewers.addWidget(self.view_orig, 1)
+        viewers.addWidget(self.view_res, 1)
+        center_col.addLayout(viewers, 1)
+
+        # Timeline card
+        tl_card, tl_lay = card("Linha do tempo")
+        t_row = QHBoxLayout()
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, 1000)
+        self.slider.valueChanged.connect(self.on_time)
+        self.time_lbl = QLabel("0,00 s")
+        self.time_lbl.setObjectName("cap")
+        self.time_lbl.setFixedWidth(56)
+        t_row.addWidget(self.slider, 1)
+        t_row.addWidget(self.time_lbl)
+        tl_lay.addLayout(t_row)
+
+        cut_row = QHBoxLayout()
+        cut_lbl = QLabel("A foto vai até:")
+        cut_lbl.setObjectName("cap")
+        self.cut_spin = QDoubleSpinBox()
+        self.cut_spin.setRange(0.2, 60.0)
+        self.cut_spin.setSingleStep(0.1)
+        self.cut_spin.setSuffix(" s")
+        self.cut_spin.valueChanged.connect(self.on_cut_changed)
+
+        btn_cut_here = QPushButton("Marcar fim da foto aqui")
+        btn_cut_here.clicked.connect(self.cut_here)
+        btn_redetect = QPushButton("Detectar sozinho")
+        btn_redetect.clicked.connect(self.redetect_cut)
+        btn_jump_photo = QPushButton("Ver parte da foto")
+        btn_jump_photo.clicked.connect(lambda: self.seek(max(0.0, (self.cur.job.cut * 0.4) if self.cur else 0.0)))
+        btn_jump_vid = QPushButton("Ver vídeo do final")
+        btn_jump_vid.clicked.connect(lambda: self.seek((self.cur.job.cut + 0.35) if self.cur else 0.0))
+
+        cut_row.addWidget(cut_lbl)
+        cut_row.addWidget(self.cut_spin)
+        cut_row.addWidget(btn_cut_here)
+        cut_row.addWidget(btn_redetect)
+        cut_row.addStretch()
+        tl_lay.addLayout(cut_row)
+
+        jump_row = QHBoxLayout()
+        jump_row.addWidget(btn_jump_photo)
+        jump_row.addWidget(btn_jump_vid)
+        jump_row.addStretch()
+        tl_lay.addLayout(jump_row)
+        center_col.addWidget(tl_card)
+
+        # Right column: Settings scroll area
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(330)
+        scroll.setMaximumWidth(440)
+        scroll.viewport().setStyleSheet("background: transparent;")
+        body.addWidget(scroll)
+        body.setStretchFactor(0, 1)
+        body.setStretchFactor(1, 3)
+        body.setStretchFactor(2, 1)
+        body.setSizes([240, 535, 350])
+
+        self.settings_box = QWidget()
+        self.settings_box.setEnabled(False)
+        s_lay = QVBoxLayout(self.settings_box)
+        s_lay.setContentsMargins(0, 0, 4, 0)
+        s_lay.setSpacing(10)
+        scroll.setWidget(self.settings_box)
+
+        # Photo panel
+        p_card, p_lay = card("Foto nova")
+        p_preview_row = QHBoxLayout()
+        self.photo_thumb = QLabel("—")
+        self.photo_thumb.setFixedSize(56, 76)
+        self.photo_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.photo_thumb.setStyleSheet(f"background:{BORDER}; border-radius:8px;")
+        self.photo_name = QLabel("Nenhuma foto nova")
+        self.photo_name.setObjectName("cap")
+        self.photo_name.setWordWrap(True)
+        p_preview_row.addWidget(self.photo_thumb)
+        p_preview_row.addWidget(self.photo_name, 1)
+        p_lay.addLayout(p_preview_row)
+
+        p_btns = QHBoxLayout()
+        p_btns.setSpacing(6)
+        btn_pick_p = QPushButton("Escolher foto…")
+        btn_pick_p.clicked.connect(self.pick_photo_file)
+        btn_reset_p = QPushButton("Distribuição auto")
+        btn_reset_p.setToolTip("Voltar pra distribuição automática")
+        btn_reset_p.clicked.connect(self.reset_photo)
+        p_btns.addWidget(btn_pick_p, 1)
+        p_btns.addWidget(btn_reset_p, 1)
+        p_lay.addLayout(p_btns)
+
+        self.fit_combo = QComboBox()
+        self.fit_combo.addItem("Preencher a tela (corta as bordas)", "cover")
+        self.fit_combo.addItem("Foto inteira com fundo desfocado", "blur")
+        self.fit_combo.currentIndexChanged.connect(self.on_setting)
+        p_lay.addWidget(self.fit_combo)
+
+        self.posy = SliderRow("Posição da foto (cima ↔ baixo)", 0.0, 1.0, 0.5, step=0.02, fmt="{:.0%}")
+        self.posy.s.valueChanged.connect(self.on_setting)
+        p_lay.addWidget(self.posy)
+
+        self.kenburns = QCheckBox("Zoom suave na foto (efeito de movimento)")
+        self.kenburns.toggled.connect(self.on_setting)
+        p_lay.addWidget(self.kenburns)
+        s_lay.addWidget(p_card)
+
+        # Text panel
+        t_card, t_lay = card("Frase na tela")
+        mode_grp = QButtonGroup(self)
+        self.rb_copy = QRadioButton("Copiar a frase do Reels original")
+        self.rb_write = QRadioButton("Escrever frase nova")
+        self.rb_none = QRadioButton("Sem frase (só a foto)")
+        for rb in (self.rb_copy, self.rb_write, self.rb_none):
+            mode_grp.addButton(rb)
+            rb.toggled.connect(self.on_setting)
+            t_lay.addWidget(rb)
+
+        self.copy_box = QWidget()
+        cb_lay = QVBoxLayout(self.copy_box)
+        cb_lay.setContentsMargins(0, 4, 0, 0)
+        cb_lay.setSpacing(6)
+        box_btns = QHBoxLayout()
+        btn_auto_b = QPushButton("Detectar frase")
+        btn_auto_b.clicked.connect(self.auto_boxes)
+        btn_clr_b = QPushButton("Limpar caixas")
+        btn_clr_b.clicked.connect(self.clear_boxes)
+        box_btns.addWidget(btn_auto_b)
+        box_btns.addWidget(btn_clr_b)
+        cb_lay.addLayout(box_btns)
+
+        color_row = QHBoxLayout()
+        self.key_btn = QPushButton("Cor das letras")
+        self.key_btn.clicked.connect(self.pick_key_color)
+        btn_dropper = QPushButton("Conta-gotas")
+        btn_dropper.clicked.connect(self.start_dropper)
+        color_row.addWidget(self.key_btn, 1)
+        color_row.addWidget(btn_dropper)
+        cb_lay.addLayout(color_row)
+
+        self.tol = SliderRow("Tolerância da cor", 10, 120, 55, step=1)
+        self.tol.s.valueChanged.connect(self.on_setting)
+        cb_lay.addWidget(self.tol)
+
+        self.outline = QCheckBox("Preservar contorno/sombra escura")
+        self.outline.setChecked(True)
+        self.outline.toggled.connect(self.on_setting)
+        cb_lay.addWidget(self.outline)
+
+        self.boxed = QCheckBox("Copiar retângulo inteiro (fundo da frase)")
+        self.boxed.toggled.connect(lambda v: (setattr(self.view_orig, "whole_mode", v), self.on_setting()))
+        cb_lay.addWidget(self.boxed)
+        t_lay.addWidget(self.copy_box)
+
+        self.write_box = QWidget()
+        wb_lay = QVBoxLayout(self.write_box)
+        wb_lay.setContentsMargins(0, 4, 0, 0)
+        wb_lay.setSpacing(6)
+        self.text_edit = QTextEdit()
+        self.text_edit.setFixedHeight(72)
+        self.text_edit.setPlaceholderText("Digite a frase aqui…")
+        self.text_edit.textChanged.connect(self.on_setting)
+        wb_lay.addWidget(self.text_edit)
+
+        self.font_size = SliderRow("Tamanho da letra", 20, 110, 54, step=2)
+        self.font_size.s.valueChanged.connect(self.on_setting)
+        wb_lay.addWidget(self.font_size)
+
+        self.text_y = SliderRow("Altura da frase (cima ↔ baixo)", 0.05, 0.90, 0.25, step=0.02, fmt="{:.0%}")
+        self.text_y.s.valueChanged.connect(self.on_setting)
+        wb_lay.addWidget(self.text_y)
+
+        style_row = QHBoxLayout()
+        self.style_combo = QComboBox()
+        self.style_combo.addItem("Contorno preto", "outline")
+        self.style_combo.addItem("Sombra", "shadow")
+        self.style_combo.addItem("Tarja escura", "box")
+        self.style_combo.currentIndexChanged.connect(self.on_setting)
+        self.text_color_btn = QPushButton("Cor")
+        self.text_color_btn.clicked.connect(self.pick_text_color)
+        style_row.addWidget(self.style_combo, 1)
+        style_row.addWidget(self.text_color_btn)
+        wb_lay.addLayout(style_row)
+        t_lay.addWidget(self.write_box)
+
+        btn_apply_all = QPushButton("Aplicar a todos os Reels")
+        btn_apply_all.clicked.connect(self.apply_all)
+        t_lay.addWidget(btn_apply_all)
+        s_lay.addWidget(t_card)
+
+        s_lay.addWidget(self._build_watermark_panel())
+        s_lay.addStretch()
+
+        # Bottom export bar
+        bot = QHBoxLayout()
+        self.status = QLabel("Pronto")
+        self.status.setObjectName("muted")
+        self.pbar = QProgressBar()
+        self.pbar.setFixedWidth(220)
+        self.pbar.setVisible(False)
+        self.cancel_btn = QPushButton("Cancelar")
+        self.cancel_btn.setVisible(False)
+        self.cancel_btn.clicked.connect(lambda: setattr(self, "cancel_flag", True))
+        self.export_btn = QPushButton("Gerar todos os vídeos")
+        self.export_btn.setObjectName("primary")
+        self.export_btn.clicked.connect(self.export_all)
+        bot.addWidget(self.status, 1)
+        bot.addWidget(self.pbar)
+        bot.addWidget(self.cancel_btn)
+        bot.addWidget(self.export_btn)
+        page_lay.addLayout(bot)
+
+        self._sync_mode_boxes()
+
+    def _build_sidebar(self) -> QFrame:
+        sb = QFrame()
+        sb.setObjectName("sidebar")
+        sb.setMinimumWidth(175)
+        sb.setMaximumWidth(220)
+        lay = QVBoxLayout(sb)
+        lay.setContentsMargins(14, 16, 14, 14)
+        lay.setSpacing(10)
+
+        brand_row = QHBoxLayout()
+        logo = QLabel("▶")
+        logo.setFixedSize(38, 38)
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setStyleSheet(f"background: {ACCENT}; border-radius: 10px; color: white; font-size: 18pt; font-weight: 700;")
+        brand_txt = QVBoxLayout()
+        brand_txt.setSpacing(0)
+        b1 = QLabel("Editor")
+        b1.setObjectName("brand")
+        b2 = QLabel("de Reels")
+        b2.setObjectName("muted")
+        brand_txt.addWidget(b1)
+        brand_txt.addWidget(b2)
+        brand_row.addWidget(logo)
+        brand_row.addLayout(brand_txt)
+        brand_row.addStretch()
+        lay.addLayout(brand_row)
+        lay.addSpacing(8)
+
+        nav_btn = QPushButton("  🖼   Trocar foto")
+        nav_btn.setObjectName("nav")
+        nav_btn.setCheckable(True)
+        nav_btn.setChecked(True)
+        lay.addWidget(nav_btn)
+
+        lay.addStretch()
+
+        out_lbl = QLabel("Pasta de saída")
+        out_lbl.setObjectName("section")
+        self.out_btn = QPushButton()
+        self.out_btn.clicked.connect(self.choose_output)
+        self._update_out_btn()
+        btn_open_out = QPushButton("Abrir pasta")
+        btn_open_out.clicked.connect(self.open_output)
+        lay.addWidget(out_lbl)
+        lay.addWidget(self.out_btn)
+        lay.addWidget(btn_open_out)
+
+        lay.addSpacing(6)
+        clean_lbl = QLabel("Privacidade")
+        clean_lbl.setObjectName("section")
+        self.clean_cb = QCheckBox("Limpar metadados")
+        self.clean_cb.setChecked(bool(self.cfg.get("clean", True)))
+        self.clean_cb.setToolTip("Apaga data, programa e outras informações escondidas dos vídeos prontos (ffmpeg + exiftool).")
+        self.clean_cb.toggled.connect(self._on_clean_toggled)
+        self.clean_hint = QLabel("Remove EXIF, GPS e tags de software dos vídeos exportados.")
+        self.clean_hint.setObjectName("muted")
+        self.clean_hint.setStyleSheet("font-size: 9pt;")
+        self.clean_hint.setWordWrap(True)
+        lay.addWidget(clean_lbl)
+        lay.addWidget(self.clean_cb)
+        lay.addWidget(self.clean_hint)
+
+        sep = QFrame()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet(f"background: {BORDER};")
+        lay.addWidget(sep)
+
+        credit = QLabel("Editor de Reels — Reconstrução Limpa")
+        credit.setObjectName("muted")
+        credit.setStyleSheet("font-size: 8.5pt;")
+        credit.setWordWrap(True)
+        lay.addWidget(credit)
+        return sb
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        paths: list[str] = []
+        for url in event.mimeData().urls():
+            p = Path(url.toLocalFile())
+            if p.is_dir():
+                for child in sorted(p.iterdir()):
+                    if child.is_file():
+                        paths.append(str(child))
+            elif p.is_file():
+                paths.append(str(p))
+        self.add_paths(paths)
+
+    def add_paths(self, paths: list[str]) -> None:
+        videos = [p for p in paths if Path(p).suffix.lower() in core.VIDEO_EXT]
+        images = [p for p in paths if Path(p).suffix.lower() in core.IMAGE_EXT]
+        if videos:
+            self.add_reels(videos)
+        if images:
+            self.add_photos(images)
+
+    def add_reels_dialog(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Escolher Reels", str(Path.home() / "Downloads"),
+            "Vídeos (*.mp4 *.mov *.m4v *.webm *.mkv *.avi)",
+        )
+        if files:
+            self.add_reels(files)
+
+    def add_photos_dialog(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Escolher fotos novas", str(Path.home() / "Downloads"),
+            "Imagens (*.jpg *.jpeg *.png *.webp *.bmp)",
+        )
+        if files:
+            self.add_photos(files)
+
+    def add_reels(self, paths: list[str]) -> None:
+        first_new = len(self.items)
+        for p in paths:
+            it = ReelItem(p)
+            self.items.append(it)
+            li = QListWidgetItem(self._reel_text(it))
+            self.reel_list.addItem(li)
+            self.start(self.analyze, it, on_done=lambda res, item=it: self.on_analyzed(item, res))
+        self.assign_photos()
+        if self.reel_list.currentRow() < 0 and self.items:
+            self.reel_list.setCurrentRow(first_new)
+
+    def start(self, fn, *args, on_done=None, on_failed=None, on_progress=None) -> Worker:
+        w = Worker(fn, *args)
+        self._workers.add(w)
+        w.signals.done.connect(lambda res: (self._workers.discard(w), on_done and on_done(res)))
+        w.signals.failed.connect(lambda err: (self._workers.discard(w), (on_failed or self.on_worker_failed)(err)))
+        if on_progress:
+            w.signals.progress.connect(on_progress)
+        self.pool.start(w)
+        return w
+
+    def on_worker_failed(self, err: str) -> None:
+        self.status.setText(f"Erro: {err}")
+
+    @staticmethod
+    def analyze(item: ReelItem) -> tuple[ReelItem, bool]:
+        try:
+            return Main._analyze(item), True
+        except Exception:
+            item.status = "erro: não abriu"
+            return item, False
+
+    @staticmethod
+    def _analyze(item: ReelItem) -> ReelItem:
+        info = core.probe(item.job.reel)
+        item.job.info = info
+        item.job.cut = core.detect_cut(item.job.reel, info)
+        frame = core.read_frame(item.job.reel, max(0.1, item.job.cut * 0.4))
+        if frame is not None:
+            item.job.text.boxes = core.auto_text_boxes(frame)
+            item.thumb = thumb_icon(frame)
+        return item
+
+    def on_analyzed(self, item: ReelItem, result) -> None:
+        _, ok = result
+        item.ready = ok
+        if ok:
+            item.status = "pronto" if item.job.text.boxes else "marque a frase"
+        self.refresh_reel_row(item)
+        self.update_summary()
+        if self.cur is item:
+            self.load_current()
+
+    def add_photos(self, paths: list[str]) -> None:
+        for p in paths:
+            self.photos.append(p)
+            li = QListWidgetItem(Path(p).stem)
+            li.setToolTip(p)
+            try:
+                bgr = core.load_photo(p)
+                self.photo_cache[p] = bgr
+                li.setIcon(thumb_icon(bgr))
+            except Exception:
+                li.setText(f"(erro) {Path(p).name}")
+            self.photo_list.addItem(li)
+        self.assign_photos()
+        if self.cur is not None:
+            self.load_current()
+
+    def clear_reels(self) -> None:
+        if self.exporting:
+            return
+        self.items.clear()
+        self.reel_list.clear()
+        self.cur = None
+        self.view_orig.set_frame(None)
+        self.view_res.set_frame(None)
+        self.view_orig.boxes = []
+        self.settings_box.setEnabled(False)
+        self.update_summary()
+
+    def clear_photos(self) -> None:
+        if self.exporting:
+            return
+        self.photos.clear()
+        self.photo_list.clear()
+        for it in self.items:
+            it.manual_photo = False
+            it.job.photo = ""
+        self.assign_photos()
+        if self.cur is not None:
+            self.load_current()
+
+    def assign_photos(self) -> None:
+        mode = self.pairing.currentData() or "ordem"
+        auto_items = [it for it in self.items if not it.manual_photo]
+        if not self.photos:
+            for it in auto_items:
+                it.job.photo = ""
+        elif mode == "todas":
+            for it in auto_items:
+                it.job.photo = self.photos[0]
+        else:
+            pairs = core.pair_photos(auto_items, self.photos, mode=mode)
+            for it, p in pairs:
+                it.job.photo = p
+        for it in self.items:
+            self.refresh_reel_row(it)
+        self.update_summary()
+
+    def update_summary(self) -> None:
+        if self.exporting:
+            return
+        tasks = self.build_tasks()
+        n = len(tasks)
+        if n > 0:
+            self.export_btn.setText(f"Gerar {n} vídeo{'s' if n != 1 else ''}")
+        else:
+            self.export_btn.setText("Gerar todos os vídeos")
+
+        mode = self.pairing.currentData() or "ordem"
+        p_count = len(self.photos)
+        r_count = len(self.items)
+        if r_count == 0 or p_count == 0:
+            self.status.setText("Pronto")
+            return
+        if p_count == 1:
+            desc = "a mesma foto em todos"
+        elif mode == "todas":
+            desc = f"cada Reels com as {p_count} fotos"
+        elif mode == "ordem":
+            desc = f"{p_count} fotos distribuídas na ordem"
+        else:
+            desc = f"{p_count} fotos distribuídas por sorteio"
+        self.status.setText(f"{r_count} Reels • {desc} → {n} vídeos")
+
+    def on_pairing(self) -> None:
+        self.cfg["pairing"] = self.pairing.currentData() or "ordem"
+        save_config(self.cfg)
+        self.assign_photos()
+        if self.cur is not None:
+            self.load_current()
+
+    def _reel_text(self, item: ReelItem) -> str:
+        name = Path(item.job.reel).stem
+        parts = [name]
+        if item.ready and item.job.info:
+            parts.append(f"foto até {item.job.cut:.2f}s • {item.job.info.duration:.0f}s total")
+        else:
+            parts.append(item.status)
+        mode = self.pairing.currentData() or "ordem"
+        if mode == "todas" and not item.manual_photo and self.photos:
+            parts.append(f"→ {len(self.photos)} fotos")
+        elif item.job.photo:
+            tag = " (fixa)" if item.manual_photo else ""
+            parts.append(f"→ {Path(item.job.photo).stem}{tag}")
+        else:
+            parts.append("→ sem foto nova")
+        return "\n".join(parts)
+
+    def refresh_reel_row(self, item: ReelItem) -> None:
+        if item not in self.items:
+            return
+        idx = self.items.index(item)
+        li = self.reel_list.item(idx)
+        if li is None:
+            return
+        li.setText(self._reel_text(item))
+        if not item.thumb.isNull():
+            li.setIcon(item.thumb)
+        if item.status.startswith("erro"):
+            li.setForeground(QColor(RED))
+        elif item.ready and (item.job.text.boxes or item.job.text.mode != "copy"):
+            li.setForeground(QColor(LIME if item.job.photo else TEXT))
+        else:
+            li.setForeground(QColor(YELLOW))
+
+    def choose_output(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Pasta onde salvar os vídeos prontos", self.cfg["output"])
+        if folder:
+            self.cfg["output"] = folder
+            save_config(self.cfg)
+            self._update_out_btn()
+
+    def _update_out_btn(self) -> None:
+        p = Path(self.cfg["output"])
+        self.out_btn.setText(f"📁  {p.name or str(p)}")
+        self.out_btn.setToolTip(str(p))
+
+    def open_output(self) -> None:
+        p = Path(self.cfg["output"])
+        p.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(p))
+
+    def on_select_reel(self, row: int) -> None:
+        self.cur = self.items[row] if 0 <= row < len(self.items) else None
+        self.load_current()
+
+    def load_current(self) -> None:
+        item = self.cur
+        if item is None:
+            self.settings_box.setEnabled(False)
+            self.view_orig.set_frame(None)
+            self.view_res.set_frame(None)
+            return
+
+        self.settings_box.setEnabled(item.ready)
+        self.loading_ui = True
+        try:
+            j = item.job
+            self.cut_spin.setValue(j.cut)
+            self.fit_combo.setCurrentIndex(max(0, self.fit_combo.findData(j.fit)))
+            self.posy.setValue(j.pos_y)
+            self.kenburns.setChecked(j.kenburns)
+
+            t = j.text
+            self.rb_copy.setChecked(t.mode == "copy")
+            self.rb_write.setChecked(t.mode == "write")
+            self.rb_none.setChecked(t.mode == "none")
+
+            self.view_orig.boxes = list(t.boxes)
+            self.view_orig.whole_mode = t.boxed
+            self.key_btn.setStyleSheet(color_button_style(t.key_color))
+            self.tol.setValue(t.tolerance)
+            self.outline.setChecked(t.outline != "off")
+            self.boxed.setChecked(t.boxed)
+
+            if self.text_edit.toPlainText() != t.text:
+                self.text_edit.setPlainText(t.text)
+            self.font_size.setValue(t.font_size)
+            self.text_y.setValue(t.pos_y)
+            self.style_combo.setCurrentIndex(max(0, self.style_combo.findData(t.style)))
+            self.text_color_btn.setStyleSheet(color_button_style(t.color))
+            self._sync_mode_boxes()
+            self._update_photo_panel()
+        finally:
+            self.loading_ui = False
+
+        if item.ready:
+            self.seek(max(0.05, min(item.job.cut * 0.4, (item.job.info.duration if item.job.info else 2.0) - 0.05)))
+
+    def _update_photo_panel(self) -> None:
+        item = self.cur
+        if item is None or not item.job.photo:
+            self.photo_thumb.clear()
+            self.photo_thumb.setText("—")
+            self.photo_name.setText("Nenhuma foto nova ainda — adicione fotos à esquerda.")
+            return
+        try:
+            bgr = self.photo_cache.get(item.job.photo) or core.load_photo(item.job.photo)
+            self.photo_cache[item.job.photo] = bgr
+            thumb = core.fit_photo(bgr, 56, 76, mode="cover")
+            self.photo_thumb.setPixmap(QPixmap.fromImage(to_qimage(thumb)))
+        except Exception:
+            self.photo_thumb.clear()
+        mode = self.pairing.currentData() or "ordem"
+        extra = f"\n(prévia — vai gerar com as {len(self.photos)} fotos)" if mode == "todas" and not item.manual_photo and len(self.photos) > 1 else ""
+        fixed = " • fixa" if item.manual_photo else ""
+        self.photo_name.setText(f"{Path(item.job.photo).name}{fixed}{extra}")
+
+    def _sync_mode_boxes(self) -> None:
+        self.copy_box.setVisible(self.rb_copy.isChecked())
+        self.write_box.setVisible(self.rb_write.isChecked())
+
+    def seek(self, t: float) -> None:
+        if self.cur is None or not self.cur.job.info:
+            return
+        dur = max(0.1, self.cur.job.info.duration)
+        self.slider.blockSignals(True)
+        self.slider.setValue(int(round(1000 * min(1.0, max(0.0, t / dur)))))
+        self.slider.blockSignals(False)
+        self.on_time()
+
+    def _current_time(self) -> float:
+        if self.cur is None or not self.cur.job.info:
+            return 0.0
+        return (self.slider.value() / 1000.0) * self.cur.job.info.duration
+
+    def on_time(self) -> None:
+        t = self._current_time()
+        self.time_lbl.setText(f"{t:.2f} s".replace(".", ","))
+        self.schedule_preview()
+
+    def on_cut_changed(self, val: float) -> None:
+        if self.cur is None or self.loading_ui:
+            return
+        self.cur.job.cut = round(val, 2)
+        self.refresh_reel_row(self.cur)
+        self.schedule_preview()
+
+    def cut_here(self) -> None:
+        if self.cur is None:
+            return
+        self.cut_spin.setValue(max(0.2, self._current_time()))
+
+    def redetect_cut(self) -> None:
+        if self.cur is None:
+            return
+        cut = core.detect_cut(self.cur.job.reel, self.cur.job.info)
+        self.cut_spin.setValue(cut)
+        self.seek(max(0.05, cut * 0.4))
+
+    def on_setting(self) -> None:
+        self._sync_mode_boxes()
+        if self.cur is None or self.loading_ui:
+            return
+        j = self.cur.job
+        j.fit = self.fit_combo.currentData() or "cover"
+        j.pos_y = self.posy.value()
+        j.kenburns = self.kenburns.isChecked()
+
+        t = j.text
+        t.mode = "copy" if self.rb_copy.isChecked() else ("write" if self.rb_write.isChecked() else "none")
+        t.tolerance = int(self.tol.value())
+        t.outline = "on" if self.outline.isChecked() else "off"
+        t.boxed = self.boxed.isChecked()
+        t.text = self.text_edit.toPlainText()
+        t.font_size = int(self.font_size.value())
+        t.pos_y = self.text_y.value()
+        t.style = self.style_combo.currentData() or "outline"
+        t.boxes = list(self.view_orig.boxes)
+        self.view_orig.update()
+        self.schedule_preview()
+
+    def on_boxes_changed(self) -> None:
+        if self.cur is None:
+            return
+        self.cur.job.text.boxes = list(self.view_orig.boxes)
+        self.cur.status = "pronto" if self.cur.job.text.boxes else "marque a frase"
+        self.refresh_reel_row(self.cur)
+        self.schedule_preview()
+
+    def auto_boxes(self) -> None:
+        if self.cur is None:
+            return
+        t = min(self._current_time(), self.cur.job.cut)
+        frame = core.read_frame(self.cur.job.reel, t)
+        if frame is None:
+            return
+        boxes = core.auto_text_boxes(frame)
+        if not boxes:
+            self.status.setText("Não achei a frase sozinho — arraste em volta dela no quadro Original.")
+        self.cur.job.text.boxes = boxes
+        self.view_orig.boxes = list(boxes)
+        self.view_orig.update()
+        self.on_boxes_changed()
+
+    def clear_boxes(self) -> None:
+        if self.cur is None:
+            return
+        self.cur.job.text.boxes.clear()
+        self.view_orig.boxes.clear()
+        self.view_orig.update()
+        self.on_boxes_changed()
+
+    def start_dropper(self) -> None:
+        if self.cur is None:
+            return
+        if self._current_time() > self.cur.job.cut:
+            self.seek(max(0.05, self.cur.job.cut * 0.4))
+        self.view_orig.picking = True
+        self.view_orig.setCursor(Qt.CursorShape.CrossCursor)
+        self.view_orig.update()
+
+    def on_color_picked(self, rgb: tuple[int, int, int]) -> None:
+        if self.cur is None:
+            return
+        self.cur.job.text.key_color = rgb
+        self.key_btn.setStyleSheet(color_button_style(rgb))
+        self.schedule_preview()
+
+    def pick_key_color(self) -> None:
+        if self.cur is None:
+            return
+        c = QColorDialog.getColor(QColor(*self.cur.job.text.key_color), self, "Cor das letras")
+        if c.isValid():
+            self.on_color_picked((c.red(), c.green(), c.blue()))
+
+    def pick_text_color(self) -> None:
+        if self.cur is None:
+            return
+        c = QColorDialog.getColor(QColor(*self.cur.job.text.color), self, "Cor da frase")
+        if c.isValid():
+            rgb = (c.red(), c.green(), c.blue())
+            self.cur.job.text.color = rgb
+            self.text_color_btn.setStyleSheet(color_button_style(rgb))
+            self.schedule_preview()
+
+    def use_photo_on_current(self, _item=None) -> None:
+        if self.cur is None or not self.photos:
+            return
+        row = self.photo_list.currentRow()
+        if 0 <= row < len(self.photos):
+            self.cur.job.photo = self.photos[row]
+            self.cur.manual_photo = True
+            self.refresh_reel_row(self.cur)
+            self._update_photo_panel()
+            self.schedule_preview()
+
+    def pick_photo_file(self) -> None:
+        if self.cur is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Foto para este Reels", str(Path.home() / "Downloads"),
+            "Imagens (*.jpg *.jpeg *.png *.webp *.bmp)",
+        )
+        if path:
+            if path not in self.photos:
+                self.add_photos([path])
+            self.cur.job.photo = path
+            self.cur.manual_photo = True
+            self.refresh_reel_row(self.cur)
+            self._update_photo_panel()
+            self.schedule_preview()
+
+    def reset_photo(self) -> None:
+        if self.cur is None:
+            return
+        self.cur.manual_photo = False
+        self.assign_photos()
+        self._update_photo_panel()
+        self.schedule_preview()
+
+    def apply_all(self) -> None:
+        if self.cur is None:
+            return
+        src = self.cur.job
+        count = 0
+        for it in self.items:
+            if it is self.cur or not it.ready:
+                continue
+            it.job.fit = src.fit
+            it.job.pos_y = src.pos_y
+            it.job.kenburns = src.kenburns
+            it.job.text = copy.deepcopy(src.text)
+            count += 1
+        self.status.setText(f"Ajustes copiados para {count} Reels.")
+
+    def _build_watermark_panel(self) -> QFrame:
+        w_card, w_lay = card("Marca d'água em todos os vídeos")
+        wm_cfg = self.cfg.get("watermark", DEFAULTS["watermark"])
+
+        self.wm_on = QCheckBox("Colocar marca d'água")
+        self.wm_on.setChecked(bool(wm_cfg.get("enabled", False)))
+        w_lay.addWidget(self.wm_on)
+
+        self.wm_fields = QWidget()
+        f_lay = QVBoxLayout(self.wm_fields)
+        f_lay.setContentsMargins(0, 2, 0, 0)
+        f_lay.setSpacing(6)
+
+        self.wm_text = QLineEdit(str(wm_cfg.get("text", "")))
+        self.wm_text.setPlaceholderText("ex.: @seuperfil  ou  seulink.com")
+        f_lay.addWidget(self.wm_text)
+
+        self.wm_opacity = SliderRow("Transparência (mais fraca ↔ mais forte)", 10, 100, float(wm_cfg.get("opacity", 45)), step=5, fmt="{:.0f}%")
+        self.wm_size = SliderRow("Tamanho", 14, 72, float(wm_cfg.get("size", 28)), step=2)
+        self.wm_y = SliderRow("Altura (em cima ↔ embaixo)", 0.05, 0.95, float(wm_cfg.get("pos_y", 0.85)), step=0.02, fmt="{:.0%}")
+        f_lay.addWidget(self.wm_opacity)
+        f_lay.addWidget(self.wm_size)
+        f_lay.addWidget(self.wm_y)
+        w_lay.addWidget(self.wm_fields)
+
+        self.wm_fields.setVisible(self.wm_on.isChecked())
+        self.wm_on.toggled.connect(self.on_watermark)
+        self.wm_text.textChanged.connect(self.on_watermark)
+        self.wm_opacity.s.valueChanged.connect(self.on_watermark)
+        self.wm_size.s.valueChanged.connect(self.on_watermark)
+        self.wm_y.s.valueChanged.connect(self.on_watermark)
+        return w_card
+
+    def watermark(self) -> core.Watermark:
+        return core.Watermark(
+            enabled=self.wm_on.isChecked(),
+            text=self.wm_text.text(),
+            opacity=int(self.wm_opacity.value()),
+            size=int(self.wm_size.value()),
+            pos_y=self.wm_y.value(),
+        )
+
+    def on_watermark(self) -> None:
+        self.wm_fields.setVisible(self.wm_on.isChecked())
+        wm = self.watermark()
+        self.cfg["watermark"] = {
+            "enabled": wm.enabled,
+            "text": wm.text,
+            "opacity": wm.opacity,
+            "size": wm.size,
+            "pos_y": wm.pos_y,
+        }
+        save_config(self.cfg)
+        self.schedule_preview()
+
+    def schedule_preview(self) -> None:
+        if self.cur is None or not self.cur.ready:
+            return
+        if self.preview_busy:
+            self.preview_again = True
+            return
+        self.preview_busy = True
+        self.preview_again = False
+        self.preview_id += 1
+        pid = self.preview_id
+        job_snap = copy.deepcopy(self.cur.job)
+        t = self._current_time()
+        wm = self.watermark()
+
+        def task():
+            orig, res = core.preview(job_snap, t, wm=wm, photo_cache=self.photo_cache)
+            return pid, orig, res
+
+        self.start(task, on_done=self.on_preview, on_failed=lambda _e: self._end_preview())
+
+    def _end_preview(self) -> None:
+        self.preview_busy = False
+        if self.preview_again:
+            self.schedule_preview()
+
+    def on_preview(self, payload) -> None:
+        pid, orig, res = payload
+        if pid == self.preview_id:
+            self.view_orig.set_frame(orig)
+            self.view_res.set_frame(res)
+        self._end_preview()
+
+    def build_tasks(self) -> list[tuple[core.Job, str]]:
+        mode = self.pairing.currentData() or "ordem"
+        tasks: list[tuple[core.Job, str]] = []
+        for it in self.items:
+            if not it.ready:
+                continue
+            if mode == "todas" and not it.manual_photo:
+                for p in self.photos:
+                    tasks.append((it.job, p))
+            elif it.job.photo:
+                tasks.append((it.job, it.job.photo))
+        return tasks
+
+    def _on_clean_toggled(self, checked: bool) -> None:
+        self.cfg["clean"] = bool(checked)
+        save_config(self.cfg)
+
+    def export_all(self) -> None:
+        if self.exporting:
+            return
+        tasks = self.build_tasks()
+        if not tasks:
+            QMessageBox.information(self, APP_NAME, "Adicione pelo menos 1 Reels e 1 foto nova antes de gerar.")
+            return
+
+        out_dir = Path(self.cfg["output"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        self.exporting = True
+        self.cancel_flag = False
+        self.export_btn.setEnabled(False)
+        self.cancel_btn.setVisible(True)
+        self.pbar.setVisible(True)
+        self.pbar.setValue(0)
+
+        wm = self.watermark()
+        clean = self.clean_cb.isChecked()
+        total = len(tasks)
+
+        def run():
+            done_files: list[str] = []
+            for idx, (job_orig, photo_path) in enumerate(tasks):
+                if self.cancel_flag:
+                    break
+                job = copy.deepcopy(job_orig)
+                job.photo = photo_path
+                out_file = core.output_name(out_dir, job.reel, photo_path)
+
+                def prog(p: float, i=idx):
+                    overall = (i + p) / total
+                    self._export_worker.signals.progress.emit(overall)
+
+                core.render(job, out_file, wm=wm, clean=clean, progress_cb=prog, cancel_cb=lambda: self.cancel_flag)
+                done_files.append(str(out_file))
+            return done_files
+
+        self._export_worker = self.start(
+            run,
+            on_done=self.on_export_done,
+            on_failed=self.on_export_failed,
+            on_progress=self.on_export_progress,
+        )
+
+    def on_export_failed(self, err: str) -> None:
+        self.exporting = False
+        self.export_btn.setEnabled(True)
+        self.cancel_btn.setVisible(False)
+        self.pbar.setVisible(False)
+        self.status.setText(f"Erro na exportação: {err}")
+
+    def on_export_progress(self, val: float) -> None:
+        self.pbar.setValue(int(round(val * 100)))
+        self.status.setText(f"Gerando vídeos… {int(round(val * 100))}%")
+
+    def on_export_done(self, files: list[str]) -> None:
+        self.exporting = False
+        self.export_btn.setEnabled(True)
+        self.cancel_btn.setVisible(False)
+        self.pbar.setVisible(False)
+        if self.cancel_flag:
+            self.status.setText(f"Cancelado. {len(files)} vídeo(s) salvo(s).")
+        else:
+            self.status.setText(f"Concluído! {len(files)} vídeo(s) salvo(s) em {self.cfg['output']}")
+        self.update_summary()
+
+    def closeEvent(self, event) -> None:
+        self.cancel_flag = True
+        save_config(self.cfg)
+        super().closeEvent(event)
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setStyleSheet(STYLESHEET)
+    win = Main()
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
