@@ -646,17 +646,24 @@ def _gap_emojis(roi_bgr: np.ndarray, lst: np.ndarray, lh: float, out: np.ndarray
             if n < 2:
                 continue
             k = 1 + int(np.argmax(st[1:, 4]))
-            x, y, w, h, a = (int(v) for v in st[k])
+            # partes do mesmo emoji (os dois olhos de 👀, as gotas de 💦) entram juntas
+            parts = [j for j in range(1, n) if st[j, 4] >= 0.15 * st[k, 4]]
+            px0 = min(int(st[j, 0]) for j in parts)
+            py0 = min(int(st[j, 1]) for j in parts)
+            px1 = max(int(st[j, 0] + st[j, 2]) for j in parts)
+            py1 = max(int(st[j, 1] + st[j, 3]) for j in parts)
+            x, y, w, h = px0, py0, px1 - px0, py1 - py0
+            a = int(sum(st[j, 4] for j in parts))
             ch, cw = fg.shape
             if x <= 0 or y <= 0 or x + w >= cw or y + h >= ch:
                 continue  # encosta na borda do buraco: é fundo, não um emoji solto
-            if not (0.85 * lh <= max(w, h) <= 2.2 * lh and 0.6 <= w / float(h) <= 1.6 and a >= 0.4 * w * h):
+            if not (0.85 * lh <= max(w, h) <= 2.2 * lh and 0.6 <= w / float(h) <= 1.6 and a >= 0.3 * w * h):
                 continue
-            comp = lab == k
+            comp = np.isin(lab, parts)
             sat = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
             s_in = float(sat[comp].mean())
             s_out = float(sat[~comp].mean()) if (~comp).any() else 0.0
-            if s_in < 110 or s_in < s_out + 30:
+            if s_in < 100 or s_in < s_out + 25:
                 continue  # emoji é bem mais vivo que o fundo (mão, pele e roupa não passam)
             sub = out[y0:y1, x0:x1]
             sub[comp] = 1
