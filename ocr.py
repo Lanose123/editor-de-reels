@@ -26,7 +26,8 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 def clean_text_image(roi_bgr: np.ndarray, alpha: np.ndarray, key_rgb: tuple[int, int, int], tolerance: int) -> np.ndarray:
     """Letras (cor das letras ∩ máscara) em preto sobre branco, ampliadas e com margem."""
     key = np.array(key_rgb[::-1], dtype=np.int16)
-    letters = (np.abs(roi_bgr.astype(np.int16) - key).max(axis=2) <= tolerance) & (alpha > 0.5)
+    # alpha ~1 = miolo da máscara (sem a folga de 1 px que puxava fundo claro pra dentro)
+    letters = (np.abs(roi_bgr.astype(np.int16) - key).max(axis=2) <= tolerance) & (alpha > 0.97)
     img = np.where(letters, 0, 255).astype(np.uint8)
     h = img.shape[0]
     scale = 2.0 if h < 400 else 1.0

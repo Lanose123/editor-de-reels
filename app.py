@@ -940,6 +940,7 @@ class Main(QMainWindow):
         if frame is not None:
             item.job.text.boxes = core.auto_text_boxes(frame)
             _read_phrase_into(item.job.text, frame)
+            item.job.text.boxes = core.drop_wordless_boxes(item.job.text.boxes, item.job.text.layouts)
             item.thumb = thumb_icon(frame)
         return item
 
@@ -1347,6 +1348,7 @@ class Main(QMainWindow):
         boxes = [b for b in boxes if not core.inside_image(b, imgs)] + imgs  # mantém imagens marcadas
         self.cur.job.text.boxes = boxes
         _read_phrase_into(self.cur.job.text, frame)
+        self.cur.job.text.boxes = boxes = core.drop_wordless_boxes(boxes, self.cur.job.text.layouts)
         self._show_phrase(self.cur.job.text)
         self.view_orig.boxes = list(boxes)
         self.view_orig.update()

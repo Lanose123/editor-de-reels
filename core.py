@@ -991,6 +991,17 @@ def phrase_layout(frame_bgr: np.ndarray, box, key_rgb=(255, 255, 255), tolerance
     }
 
 
+def drop_wordless_boxes(boxes: list, layouts: list[dict]) -> list:
+    """Tira as caixas achadas sozinhas em que o OCR não leu nenhuma palavra (lixo do
+    cenário). Sem OCR instalado não mexe em nada. Imagens marcadas sempre ficam."""
+    import ocr
+
+    if not ocr.available():
+        return boxes
+    kept = {tuple(l.get("box", ())) for l in layouts}
+    return [b for b in boxes if is_fix_box(b) or tuple(int(v) for v in b[:4]) in kept]
+
+
 def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, list[dict]]:
     """Lê a frase de cada caixa (OCR) e mede o layout. Blocos separados por linha vazia."""
     import ocr
@@ -1026,6 +1037,7 @@ def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, lis
         # caixa que não tem nenhuma palavra (lixo do cenário que parecia letra): ignora
         if not any(re.search(r"[0-9A-Za-zÀ-ÿ]{2}", ln) or any(_is_emoji(c) for c in ln) for ln in lines):
             continue
+        lay["box"] = [int(v) for v in box[:4]]
         texts.append("\n".join(lines))
         layouts.append(lay)
     return "\n\n".join(texts), layouts
