@@ -165,8 +165,8 @@ def detect_cut(path: str | Path, info: VideoInfo | None = None, search: float = 
     diffs = [float(np.mean(np.abs(f.astype(np.int16) - ref) > 28)) for f in frames]
     hit = next((i for i, d in enumerate(diffs) if i > 6 and d > 0.45), None)
     if hit is None:
-        # Nada mudou de verdade: o Reels é todo parado (ou o corte é muito sutil).
-        return round(min(3.0, info.duration / 2), 2)
+        # Nada mudou de verdade: o Reels é todo parado. A foto nova vai até o fim.
+        return round(info.duration, 3) if info.duration else round(len(frames) / fps, 3)
 
     base = float(np.median(diffs[3 : max(4, hit - 3)])) if hit > 8 else 0.0
     i = hit
@@ -1339,7 +1339,9 @@ def render(
 ) -> Path:
     """Gera o Reels final: intro com foto nova + restante do vídeo original + áudio original."""
     info = job.info or probe(job.reel)
-    cut = max(0.2, min(job.cut, max(0.3, info.duration - 0.1)))
+    # Foto até o fim (Reels todo parado): o vídeo inteiro vira a foto nova, sem emenda.
+    full = bool(info.duration) and job.cut >= info.duration - 0.15
+    cut = info.duration if full else max(0.2, min(job.cut, max(0.3, info.duration - 0.1)))
     photo_bgr = load_photo(job.photo)
     text_layer = _job_layer(info, job.text)
 
@@ -1394,10 +1396,13 @@ def render(
 
         inputs = ["-i", str(intro_path), "-i", str(job.reel)]
         wm_layer = render_watermark(info.width, info.height, wm) if (wm and wm.enabled) else None
-        fc = (
-            f"[1:v]trim=start={cut:.4f},setpts=PTS-STARTPTS,fps={info.fps},setsar=1,format=yuv420p[b];"
-            f"[0:v]setsar=1,format=yuv420p[a];[a][b]concat=n=2:v=1"
-        )
+        if full:
+            fc = "[0:v]setsar=1,format=yuv420p"
+        else:
+            fc = (
+                f"[1:v]trim=start={cut:.4f},setpts=PTS-STARTPTS,fps={info.fps},setsar=1,format=yuv420p[b];"
+                f"[0:v]setsar=1,format=yuv420p[a];[a][b]concat=n=2:v=1"
+            )
         if wm_layer is not None:
             wm_path = tmp_dir / "marca.png"
             cv2.imwrite(str(wm_path), wm_layer)

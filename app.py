@@ -484,7 +484,7 @@ class Main(QMainWindow):
         cut_lbl = QLabel("A foto vai até:")
         cut_lbl.setObjectName("cap")
         self.cut_spin = QDoubleSpinBox()
-        self.cut_spin.setRange(0.2, 60.0)
+        self.cut_spin.setRange(0.2, 600.0)
         self.cut_spin.setSingleStep(0.1)
         self.cut_spin.setSuffix(" s")
         self.cut_spin.valueChanged.connect(self.on_cut_changed)
