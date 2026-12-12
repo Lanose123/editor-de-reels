@@ -23,3 +23,6 @@ Criar testes que garantam que a detecção de frase e emojis não piore quando a
 
 ## Pronto quando
 `python -m pytest -q` passa no Windows. Escreva no fim deste arquivo quantos testes passaram.
+
+## Resultado
+20 testes passaram (`python -m pytest -q` → `20 passed in 1.35s`).
