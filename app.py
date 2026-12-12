@@ -67,6 +67,19 @@ PAIRING = [
 ]
 
 
+def _read_phrase_into(ts: core.TextSettings, frame: np.ndarray, force: bool = False) -> None:
+    """Lê a frase (OCR) das caixas e guarda layout; não apaga o que o usuário já editou."""
+    try:
+        text, layouts = core.read_phrase(frame, ts)
+    except Exception:
+        text, layouts = "", []
+    ts.layouts = layouts
+    edited = ts.phrase.strip() and ts.phrase != ts.ocr_text
+    ts.ocr_text = text
+    if force or not edited:
+        ts.phrase = text
+
+
 class FrameView(QFrame):
     """Mostra um quadro do vídeo. No original permite marcar áreas da frase e usar conta-gotas."""
 
@@ -583,15 +596,33 @@ class Main(QMainWindow):
         box_btns.addWidget(btn_clr_b)
         cb_lay.addLayout(box_btns)
 
-        self.fix_btn = QPushButton("Corrigir área")
-        self.fix_btn.setCheckable(True)
-        self.fix_btn.setToolTip(
-            "Quando algo da frase sumiu (emoji, letra): ligue e arraste em volta no quadro Original.\n"
-            "A área é copiada inteira. Os avisos [corrigir] em vermelho são sugestões: clique pra aceitar,\n"
-            "botão direito pra ignorar. Botão direito numa caixa apaga a caixa."
+        phrase_lbl = QLabel("Frase copiada — confira e corrija aqui:")
+        phrase_lbl.setObjectName("muted")
+        cb_lay.addWidget(phrase_lbl)
+        self.phrase_edit = QTextEdit()
+        self.phrase_edit.setAcceptRichText(False)
+        self.phrase_edit.setFixedHeight(84)
+        self.phrase_edit.setPlaceholderText(
+            "A frase lida do Reels aparece aqui. Corrija o que estiver errado "
+            "(emojis: Win + . ). Linha vazia separa frases em lugares diferentes."
         )
-        self.fix_btn.toggled.connect(self._toggle_fix_mode)
-        cb_lay.addWidget(self.fix_btn)
+        self.phrase_edit.textChanged.connect(self.on_setting)
+        cb_lay.addWidget(self.phrase_edit)
+
+        phrase_row = QHBoxLayout()
+        self.rewrite_cb = QCheckBox("Reescrever com este texto")
+        self.rewrite_cb.setChecked(True)
+        self.rewrite_cb.setToolTip(
+            "Ligado: a frase acima é escrita de novo na foto nova, no mesmo lugar, tamanho e estilo.\n"
+            "Desligado: recorta as letras do quadro original (sem poder editar)."
+        )
+        self.rewrite_cb.toggled.connect(self.on_setting)
+        btn_reread = QPushButton("Ler de novo")
+        btn_reread.setToolTip("Lê a frase de novo nas caixas marcadas (depois de mudar as caixas).")
+        btn_reread.clicked.connect(self.reread_phrase)
+        phrase_row.addWidget(self.rewrite_cb, 1)
+        phrase_row.addWidget(btn_reread)
+        cb_lay.addLayout(phrase_row)
 
         color_row = QHBoxLayout()
         self.key_btn = QPushButton("Cor das letras")
@@ -831,7 +862,7 @@ class Main(QMainWindow):
         frame = core.read_frame(item.job.reel, max(0.1, item.job.cut * 0.75))
         if frame is not None:
             item.job.text.boxes = core.auto_text_boxes(frame)
-            item.hints = core.missing_hints(frame, item.job.text.boxes, item.job.text.key_color, item.job.text.tolerance)
+            _read_phrase_into(item.job.text, frame)
             item.thumb = thumb_icon(frame)
         return item
 
@@ -939,7 +970,7 @@ class Main(QMainWindow):
         name = Path(item.job.reel).stem
         parts = [name]
         if item.ready and item.job.info:
-            extra = f" • ⚠ {len(item.hints)} p/ corrigir" if item.hints and item.job.text.mode == "copy" else ""
+            extra = ""
             parts.append(f"foto até {item.job.cut:.2f}s • {item.job.info.duration:.0f}s total{extra}")
         else:
             parts.append(item.status)
@@ -1015,7 +1046,8 @@ class Main(QMainWindow):
             self.rb_none.setChecked(t.mode == "none")
 
             self.view_orig.boxes = list(t.boxes)
-            self.view_orig.hints = list(item.hints)
+            self._show_phrase(t)
+            self.rewrite_cb.setChecked(t.rewrite)
             self.view_orig.whole_mode = t.boxed
             self.key_btn.setStyleSheet(color_button_style(t.key_color))
             self.tol.setValue(t.tolerance)
@@ -1111,6 +1143,8 @@ class Main(QMainWindow):
         t.tolerance = int(self.tol.value())
         t.outline = "on" if self.outline.isChecked() else "off"
         t.boxed = self.boxed.isChecked()
+        t.rewrite = self.rewrite_cb.isChecked()
+        t.phrase = self.phrase_edit.toPlainText()
         t.text = self.text_edit.toPlainText()
         t.font_size = int(self.font_size.value())
         t.pos_y = self.text_y.value()
@@ -1138,13 +1172,9 @@ class Main(QMainWindow):
         boxes = core.auto_text_boxes(frame)
         if not boxes:
             self.status.setText("Não achei a frase sozinho — arraste em volta dela no quadro Original.")
-        t_s = self.cur.job.text
-        hints = core.missing_hints(frame, boxes, t_s.key_color, t_s.tolerance)
-        if hints:
-            self.status.setText(f"{len(hints)} trecho(s) podem ter ficado de fora — clique em [corrigir] no quadro Original.")
         self.cur.job.text.boxes = boxes
-        self.cur.hints = hints
-        self.view_orig.hints = list(hints)
+        _read_phrase_into(self.cur.job.text, frame)
+        self._show_phrase(self.cur.job.text)
         self.view_orig.boxes = list(boxes)
         self.view_orig.update()
         self.on_boxes_changed()
@@ -1153,11 +1183,26 @@ class Main(QMainWindow):
     def _box_status(item: ReelItem) -> str:
         if not item.job.text.boxes:
             return "marque a frase"
-        return "confira [corrigir]" if item.hints else "pronto"
+        return "pronto"
 
-    def _toggle_fix_mode(self, on: bool) -> None:
-        self.view_orig.fix_mode = on
-        self.view_orig.update()
+    def _show_phrase(self, t: core.TextSettings) -> None:
+        if self.phrase_edit.toPlainText() != t.phrase:
+            self.phrase_edit.blockSignals(True)
+            self.phrase_edit.setPlainText(t.phrase)
+            self.phrase_edit.blockSignals(False)
+
+    def reread_phrase(self) -> None:
+        if self.cur is None:
+            return
+        t = min(self._current_time(), self.cur.job.cut * 0.75) if self.cur.job.cut else self._current_time()
+        frame = core.read_frame(self.cur.job.reel, t)
+        if frame is None:
+            return
+        _read_phrase_into(self.cur.job.text, frame, force=True)
+        self._show_phrase(self.cur.job.text)
+        if not self.cur.job.text.phrase.strip():
+            self.status.setText("Não consegui ler a frase — digite ela na caixa de texto.")
+        self.schedule_preview()
 
     def clear_boxes(self) -> None:
         if self.cur is None:
@@ -1248,7 +1293,10 @@ class Main(QMainWindow):
             it.job.fit = src.fit
             it.job.pos_y = src.pos_y
             it.job.kenburns = src.kenburns
-            it.job.text = copy.deepcopy(src.text)
+            own = it.job.text  # cada Reels mantém a própria frase e as próprias caixas
+            new_t = copy.deepcopy(src.text)
+            new_t.boxes, new_t.phrase, new_t.ocr_text, new_t.layouts = own.boxes, own.phrase, own.ocr_text, own.layouts
+            it.job.text = new_t
             count += 1
         self.status.setText(f"Ajustes copiados para {count} Reels.")
 

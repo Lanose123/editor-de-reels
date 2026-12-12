@@ -237,6 +237,12 @@ class TextSettings:
     pos_y: float = 0.25
     color: tuple[int, int, int] = (255, 255, 255)
     style: str = "outline"  # 'outline', 'shadow', 'box'
+    # Modo 'copy' com reescrita: a frase lida do Reels (OCR), editável pelo usuário, é
+    # escrita de novo na foto nova no mesmo lugar/tamanho/estilo do original.
+    rewrite: bool = True
+    phrase: str = ""  # texto que vai pro vídeo (editado pelo usuário); blocos separados por linha vazia
+    ocr_text: str = ""  # o que o OCR leu, para saber se o usuário mexeu
+    layouts: list[dict] = field(default_factory=list)  # posição/tamanho/estilo de cada bloco
 
 
 def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
@@ -666,16 +672,251 @@ def _box_alpha(
     return cv2.GaussianBlur(m, (3, 3), 0), roi_bgr
 
 
+_FONT_DIRS = [
+    Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
+    Path.home() / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts",
+    Path("/usr/share/fonts/truetype/dejavu"),
+    Path("/usr/share/fonts/truetype/noto"),
+    Path("/System/Library/Fonts"),
+]
+
+
+def _font_path(candidates: tuple[str, ...]) -> str | None:
+    for d in _FONT_DIRS:
+        for c in candidates:
+            p = d / c
+            if p.exists():
+                return str(p)
+    return None
+
+
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    for candidate in ("segoeuib.ttf", "arialbd.ttf", "arial.ttf", "DejaVuSans-Bold.ttf"):
-        p = fonts_dir / candidate
-        if p.exists():
-            try:
-                return ImageFont.truetype(str(p), size)
-            except Exception:
-                pass
+    p = _font_path(("segoeuib.ttf", "arialbd.ttf", "arial.ttf", "DejaVuSans-Bold.ttf"))
+    if p:
+        try:
+            return ImageFont.truetype(p, size)
+        except Exception:
+            pass
     return ImageFont.load_default()
+
+
+def _emoji_font(size: int) -> ImageFont.FreeTypeFont | None:
+    p = _font_path(("seguiemj.ttf", "NotoColorEmoji.ttf", "Apple Color Emoji.ttc"))
+    if not p:
+        return None
+    try:
+        if p.endswith("NotoColorEmoji.ttf"):
+            return ImageFont.truetype(p, 109)  # fonte bitmap: só existe nesse tamanho
+        return ImageFont.truetype(p, size)
+    except Exception:
+        return None
+
+
+def _is_emoji(ch: str) -> bool:
+    o = ord(ch)
+    return (
+        o >= 0x1F000 or 0x2600 <= o <= 0x27BF or 0x2B00 <= o <= 0x2BFF
+        or o in (0x200D, 0xFE0F, 0x20E3, 0x2122, 0x2139, 0x3030, 0x303D)
+    )
+
+
+def _segments(line: str) -> list[tuple[str, bool]]:
+    segs: list[tuple[str, bool]] = []
+    for ch in line:
+        e = _is_emoji(ch)
+        if segs and segs[-1][1] == e:
+            segs[-1] = (segs[-1][0] + ch, e)
+        else:
+            segs.append((ch, e))
+    return segs
+
+
+# ---------- Frase lida (OCR) e reescrita ----------
+
+def phrase_layout(frame_bgr: np.ndarray, box, key_rgb=(255, 255, 255), tolerance: int = 60) -> dict | None:
+    """Mede, dentro de uma caixa, onde estão as linhas da frase e o estilo das letras."""
+    H, W = frame_bgr.shape[:2]
+    clipped = _clip_box(box, W, H)
+    if clipped is None:
+        return None
+    bx0, by0, bx1, by1 = clipped
+    roi = frame_bgr[by0:by1, bx0:bx1]
+    alpha, _ = _box_alpha(roi, key_rgb, tolerance, False, False, (W, H))
+    letters = (alpha > 0.5).astype(np.uint8) & _color_core(roi, key_rgb, tolerance)
+    n, _, st, _ = cv2.connectedComponentsWithStats(letters, connectivity=8)
+    big = st[1:, cv2.CC_STAT_HEIGHT][st[1:, cv2.CC_STAT_AREA] >= 20]
+    if len(big) == 0:
+        return None
+    lh = float(np.percentile(big, 75))
+    real = [j for j in range(1, n) if st[j, 4] >= 20 and 0.6 * lh <= st[j, 3] <= 1.4 * lh]
+    if not real:
+        return None
+    rows = np.zeros(by1 - by0, np.int32)
+    for j in real:
+        rows[st[j, 1] : st[j, 1] + st[j, 3]] += 1
+    band = rows >= min(2, len(real))
+    lines: list[tuple[int, int]] = []
+    y = 0
+    while y < len(band):
+        if band[y]:
+            y0 = y
+            while y < len(band) and band[y]:
+                y += 1
+            lines.append((y0, y))
+        y += 1
+    lines = [ln for ln in lines if ln[1] - ln[0] >= lh * 0.4] or [(int(st[real, 1].min()), int((st[real, 1] + st[real, 3]).max()))]
+    # altura das maiúsculas: letras bem mais altas que a altura-x (C, t, h, d...)
+    hs = np.array([st[j, 3] for j in real], float)
+    xh = float(np.median(hs))
+    tall_ids = [j for j in real if st[j, 3] > xh * 1.18]
+    cap = float(np.median([st[j, 3] for j in tall_ids])) if tall_ids else xh
+    ref_ids = tall_ids or real
+    # topo das maiúsculas de cada linha
+    tops = []
+    for (a, b) in lines:
+        ts = [st[j, 1] for j in ref_ids if a - cap * 0.3 <= st[j, 1] + st[j, 3] / 2 <= b + cap * 0.3]
+        if not ts:
+            ts = [st[j, 1] for j in real if a <= st[j, 1] + st[j, 3] / 2 <= b]
+        tops.append(int(np.median(ts)) if ts else a)
+    xs0 = min(int(st[j, 0]) for j in real)
+    xs1 = max(int(st[j, 0] + st[j, 2]) for j in real)
+    pitch = float(np.median(np.diff(tops))) if len(tops) > 1 else cap * 1.45
+    ys, xs = np.nonzero(letters)
+    color = tuple(int(v) for v in np.median(roi[ys, xs], axis=0)[::-1]) if len(ys) else tuple(key_rgb)
+    return {
+        "cx": bx0 + (xs0 + xs1) / 2.0,
+        "top": by0 + tops[0],
+        "cap": cap,
+        "pitch": pitch,
+        "lines": len(lines),
+        "width": float(xs1 - xs0),
+        "outline": bool(outline_is_dark(frame_bgr, [box], key_rgb, tolerance)),
+        "color": color,
+    }
+
+
+def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, list[dict]]:
+    """Lê a frase de cada caixa (OCR) e mede o layout. Blocos separados por linha vazia."""
+    import ocr
+
+    H, W = frame_bgr.shape[:2]
+    texts: list[str] = []
+    layouts: list[dict] = []
+    for box in settings.boxes:
+        if is_fix_box(box):
+            continue
+        lay = phrase_layout(frame_bgr, box, settings.key_color, settings.tolerance)
+        if lay is None:
+            continue
+        x0, y0, x1, y1 = _clip_box(box, W, H)
+        roi = frame_bgr[y0:y1, x0:x1]
+        alpha, _ = _box_alpha(roi, settings.key_color, settings.tolerance, False, False, (W, H))
+        lines = ocr.read_lines(ocr.clean_text_image(roi, alpha, settings.key_color, settings.tolerance))
+        # calibra o tamanho da fonte pela largura real da linha mais larga
+        base = _fit_font_size(lay["cap"])
+        size = base
+        if lines:
+            f = _font(base)
+            widest = max(ImageDraw.Draw(Image.new("L", (1, 1))).textlength(ln, font=f) for ln in lines)
+            if widest > 0:
+                size = int(round(base * min(1.35, max(0.85, lay["width"] / widest))))
+        lay["size"] = size
+        texts.append("\n".join(lines))
+        layouts.append(lay)
+    return "\n\n".join(texts), layouts
+
+
+def _fit_font_size(cap_px: float) -> int:
+    """Tamanho de fonte cuja altura de maiúscula ("H") é cap_px."""
+    probe_size = 100
+    f = _font(probe_size)
+    try:
+        b = f.getbbox("H")
+        cap100 = max(1, b[3] - b[1])
+    except Exception:
+        cap100 = 72
+    return max(8, int(round(probe_size * cap_px / cap100)))
+
+
+def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray | None:
+    """Camada BGRA com a frase editada, no lugar, tamanho e estilo da frase original."""
+    txt = settings.phrase.strip("\n")
+    if not txt.strip():
+        return None
+    blocks = [b for b in txt.split("\n\n") if b.strip()]
+    layouts = settings.layouts or []
+    if len(layouts) < len(blocks) and layouts:
+        # mais blocos que caixas: o que sobrar vai no último bloco
+        blocks = blocks[: len(layouts) - 1] + ["\n".join(blocks[len(layouts) - 1 :])]
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    sdraw = ImageDraw.Draw(shadow)
+    for i, block in enumerate(blocks):
+        lay = layouts[i] if i < len(layouts) else {
+            "cx": w / 2.0, "top": h * settings.pos_y, "cap": settings.font_size * 0.72,
+            "pitch": settings.font_size * 1.25, "outline": True, "color": settings.color,
+        }
+        size = int(lay.get("size") or _fit_font_size(lay["cap"]))
+        font = _font(size)
+        efont = _emoji_font(size)
+        r, g, b = (tuple(lay.get("color") or settings.key_color) + (255, 255, 255))[:3]
+        stroke = max(2, int(round(lay["cap"] * 0.13))) if lay.get("outline") else 0
+        for k, line in enumerate(block.split("\n")):
+            base_y = lay["top"] + lay["cap"] + k * lay["pitch"]
+            segs = _segments(line)
+            widths = []
+            for seg, is_e in segs:
+                if is_e and efont is not None:
+                    widths.append(sum(size * 1.15 for c in seg if ord(c) not in (0xFE0F, 0x200D)))
+                else:
+                    widths.append(draw.textlength(seg, font=font))
+            x = lay["cx"] - sum(widths) / 2.0
+            for (seg, is_e), sw in zip(segs, widths):
+                if is_e and efont is not None:
+                    _draw_emoji(img, seg, efont, x, base_y, size)
+                else:
+                    if stroke:
+                        draw.text((x, base_y), seg, font=font, anchor="ls", fill=(r, g, b, 255),
+                                  stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
+                    else:
+                        off = max(1, int(round(lay["cap"] * 0.06)))
+                        sdraw.text((x + off, base_y + off), seg, font=font, anchor="ls", fill=(0, 0, 0, 150))
+                        draw.text((x, base_y), seg, font=font, anchor="ls", fill=(r, g, b, 255))
+                x += sw
+    arr = np.asarray(img).copy()
+    sh = np.asarray(shadow)
+    if sh[:, :, 3].any():
+        sh = cv2.GaussianBlur(sh, (0, 0), 1.5)
+        a_t = arr[:, :, 3:4].astype(np.float32) / 255.0
+        a_s = sh[:, :, 3:4].astype(np.float32) / 255.0
+        out_a = a_t + a_s * (1 - a_t)
+        rgb = (arr[:, :, :3] * a_t + sh[:, :, :3] * a_s * (1 - a_t)) / np.maximum(out_a, 1e-6)
+        arr = np.dstack([rgb, out_a * 255.0]).astype(np.uint8)
+    return cv2.cvtColor(arr, cv2.COLOR_RGBA2BGRA)
+
+
+def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size: int) -> None:
+    """Desenha emojis coloridos (Segoe UI Emoji no Windows) do tamanho da letra."""
+    for ch in seg:
+        if ord(ch) in (0xFE0F, 0x200D):
+            continue
+        try:
+            tmp = Image.new("RGBA", (int(efont.size * 1.4), int(efont.size * 1.4)), (0, 0, 0, 0))
+            ImageDraw.Draw(tmp).text((0, 0), ch, font=efont, embedded_color=True)
+            bb = tmp.getbbox()
+            if bb:
+                tmp = tmp.crop(bb)
+                target = int(size * 1.05)
+                tmp = tmp.resize((max(1, int(tmp.width * target / max(1, tmp.height))), target), Image.LANCZOS)
+                img.alpha_composite(tmp, (int(x), int(base_y - target * 0.88)))
+        except Exception:
+            pass
+        x += size * 1.15
+
+
+def uses_rewrite(settings: TextSettings) -> bool:
+    return settings.mode == "copy" and settings.rewrite and bool(settings.phrase.strip())
 
 
 def render_text_layer(w: int, h: int, settings: TextSettings) -> np.ndarray | None:
@@ -716,6 +957,14 @@ def render_text_layer(w: int, h: int, settings: TextSettings) -> np.ndarray | No
     return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGBA2BGRA)
 
 
+def _job_layer(info: "VideoInfo", ts: TextSettings) -> np.ndarray | None:
+    if ts.mode == "write":
+        return render_text_layer(info.width, info.height, ts)
+    if uses_rewrite(ts):
+        return render_rewrite_layer(info.width, info.height, ts)
+    return None
+
+
 def resolve_outline(frame_bgr: np.ndarray, settings: TextSettings) -> bool:
     if settings.outline == "on":
         return True
@@ -735,7 +984,7 @@ def compose(
     out = new_bg_bgr.copy()
     h, w = out.shape[:2]
 
-    if settings.mode == "copy":
+    if settings.mode == "copy" and not uses_rewrite(settings):
         for box in settings.boxes:
             clipped = _clip_box(box, w, h)
             if clipped is None:
@@ -750,7 +999,7 @@ def compose(
             out[y0:y1, x0:x1] = (
                 fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
             ).astype(np.uint8)
-    elif settings.mode == "write" and text_layer is not None:
+    elif text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
         out = apply_layer(out, text_layer)
     return out
 
@@ -781,7 +1030,7 @@ class ComposeCache:
     ) -> np.ndarray:
         out = new_bg_bgr.copy()
         h, w = out.shape[:2]
-        if settings.mode == "copy":
+        if settings.mode == "copy" and not uses_rewrite(settings):
             for idx, box in enumerate(settings.boxes):
                 clipped = _clip_box(box, w, h)
                 if clipped is None:
@@ -804,7 +1053,7 @@ class ComposeCache:
                 out[y0:y1, x0:x1] = (
                     fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
                 ).astype(np.uint8)
-        elif settings.mode == "write" and text_layer is not None:
+        elif text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
             out = apply_layer(out, text_layer)
         self.last_out = out
         return out
@@ -892,7 +1141,7 @@ def preview(job: Job, t: float, wm: Watermark | None = None, photo_cache: dict[s
             cache[job.photo] = load_photo(job.photo)
         zoom = 1.0 + (0.06 * (t / max(0.1, job.cut))) if job.kenburns else 1.0
         bg = fit_photo(cache[job.photo], info.width, info.height, job.fit, job.pos_y, zoom=zoom)
-        layer = render_text_layer(info.width, info.height, job.text) if job.text.mode == "write" else None
+        layer = _job_layer(info, job.text)
         with_out = resolve_outline(orig, job.text) if job.text.mode == "copy" else False
         res = compose(bg, orig, job.text, layer, with_out)
 
@@ -1092,7 +1341,7 @@ def render(
     info = job.info or probe(job.reel)
     cut = max(0.2, min(job.cut, max(0.3, info.duration - 0.1)))
     photo_bgr = load_photo(job.photo)
-    text_layer = render_text_layer(info.width, info.height, job.text) if job.text.mode == "write" else None
+    text_layer = _job_layer(info, job.text)
 
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)

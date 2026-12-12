@@ -2,3 +2,11 @@ PySide6>=6.7.0
 opencv-python>=4.9.0
 Pillow>=10.3.0
 numpy>=1.26.0
+# OCR nativo do Windows (lê a frase do Reels para editar)
+winrt-runtime; sys_platform == "win32"
+winrt-Windows.Foundation; sys_platform == "win32"
+winrt-Windows.Foundation.Collections; sys_platform == "win32"
+winrt-Windows.Globalization; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging; sys_platform == "win32"
+winrt-Windows.Media.Ocr; sys_platform == "win32"
+winrt-Windows.Storage.Streams; sys_platform == "win32"
