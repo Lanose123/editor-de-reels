@@ -412,6 +412,19 @@ def is_fix_box(box) -> bool:
     return len(box) > 4 and bool(box[4])
 
 
+def inside_image(box, images: list) -> bool:
+    """A caixa de frase está (pelo menos metade) dentro de alguma área de imagem marcada?"""
+    x0, y0, x1, y1 = (int(v) for v in box[:4])
+    area = max(1, (x1 - x0) * (y1 - y0))
+    for im in images:
+        ix0, iy0, ix1, iy1 = (int(v) for v in im[:4])
+        iw = max(0, min(x1, ix1) - max(x0, ix0))
+        ih = max(0, min(y1, iy1) - max(y0, iy0))
+        if iw * ih >= 0.5 * area:
+            return True
+    return False
+
+
 def _fix_alpha(shape: tuple[int, int]) -> np.ndarray:
     """Alpha da caixa de correção: área inteira, com borda suavizada de poucos pixels."""
     h, w = shape
@@ -802,9 +815,10 @@ def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, lis
     H, W = frame_bgr.shape[:2]
     texts: list[str] = []
     layouts: list[dict] = []
+    images = [b for b in settings.boxes if is_fix_box(b)]
     for box in settings.boxes:
-        if is_fix_box(box):
-            continue
+        if is_fix_box(box) or inside_image(box, images):
+            continue  # texto dentro de uma imagem marcada fica como está na imagem
         lay = phrase_layout(frame_bgr, box, settings.key_color, settings.tolerance)
         if lay is None:
             continue
@@ -984,8 +998,10 @@ def compose(
     out = new_bg_bgr.copy()
     h, w = out.shape[:2]
 
-    if settings.mode == "copy" and not uses_rewrite(settings):
+    if settings.mode == "copy":
         for box in settings.boxes:
+            if uses_rewrite(settings) and not is_fix_box(box):
+                continue  # a frase é reescrita; só as áreas de imagem são copiadas
             clipped = _clip_box(box, w, h)
             if clipped is None:
                 continue
@@ -999,7 +1015,7 @@ def compose(
             out[y0:y1, x0:x1] = (
                 fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
             ).astype(np.uint8)
-    elif text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
+    if text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
         out = apply_layer(out, text_layer)
     return out
 
@@ -1030,8 +1046,10 @@ class ComposeCache:
     ) -> np.ndarray:
         out = new_bg_bgr.copy()
         h, w = out.shape[:2]
-        if settings.mode == "copy" and not uses_rewrite(settings):
+        if settings.mode == "copy":
             for idx, box in enumerate(settings.boxes):
+                if uses_rewrite(settings) and not is_fix_box(box):
+                    continue
                 clipped = _clip_box(box, w, h)
                 if clipped is None:
                     continue
@@ -1053,7 +1071,7 @@ class ComposeCache:
                 out[y0:y1, x0:x1] = (
                     fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
                 ).astype(np.uint8)
-        elif text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
+        if text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
             out = apply_layer(out, text_layer)
         self.last_out = out
         return out

@@ -170,7 +170,7 @@ class FrameView(QFrame):
                 p.drawRoundedRect(box_r, 4, 4)
                 if fix:
                     p.setFont(small)
-                    p.drawText(QPointF(box_r.x() + 2, box_r.y() - 3), "corrigido")
+                    p.drawText(QPointF(box_r.x() + 2, box_r.y() - 3), "imagem")
                     p.setFont(f)
         if self.editable and self.hints:
             p.setFont(small)
@@ -193,7 +193,7 @@ class FrameView(QFrame):
         if self.editable and self.fix_mode:
             p.setPen(QColor(ACCENT))
             p.drawText(QRect(10, self.height() - 22, self.width() - 20, 18), Qt.AlignmentFlag.AlignHCenter,
-                       "Corrigir: arraste em volta do que faltou (copia a área inteira)")
+                       "Arraste em volta da imagem")
 
         if self.drag_start is not None and self.drag_now is not None:
             sel = QRectF(self.drag_start, self.drag_now).normalized().intersected(r)
@@ -294,7 +294,13 @@ class FrameView(QFrame):
         x0, x1 = min(p0[0], p1[0]), max(p0[0], p1[0])
         y0, y1 = min(p0[1], p1[1]), max(p0[1], p1[1])
         if abs(x1 - x0) >= 10 and abs(y1 - y0) >= 10:
-            self.boxes.append((x0, y0, x1, y1, 1) if self.fix_mode else (x0, y0, x1, y1))
+            if self.fix_mode:
+                # caixas de frase dentro da imagem saem: o texto da imagem fica na imagem
+                new_img = (x0, y0, x1, y1, 1)
+                self.boxes = [b for b in self.boxes if core.is_fix_box(b) or not core.inside_image(b, [new_img])]
+                self.boxes.append(new_img)
+            else:
+                self.boxes.append((x0, y0, x1, y1))
             self.hints = [
                 hb for hb in self.hints
                 if not (self.fix_mode and x0 <= hb[0] and y0 <= hb[1] and x1 >= hb[2] and y1 >= hb[3])
@@ -595,6 +601,16 @@ class Main(QMainWindow):
         box_btns.addWidget(btn_auto_b)
         box_btns.addWidget(btn_clr_b)
         cb_lay.addLayout(box_btns)
+
+        self.img_btn = QPushButton("Marcar imagem")
+        self.img_btn.setCheckable(True)
+        self.img_btn.setToolTip(
+            "Para Reels com print, foto ou figura por cima: ligue e arraste em volta dela no quadro Original.\n"
+            "Essa área é copiada inteira do original; o texto dentro dela não entra na frase.\n"
+            "Botão direito numa caixa apaga a caixa."
+        )
+        self.img_btn.toggled.connect(self._toggle_fix_mode)
+        cb_lay.addWidget(self.img_btn)
 
         phrase_lbl = QLabel("Frase copiada — confira e corrija aqui:")
         phrase_lbl.setObjectName("muted")
@@ -1156,9 +1172,13 @@ class Main(QMainWindow):
     def on_boxes_changed(self) -> None:
         if self.cur is None:
             return
+        before_imgs = [b for b in self.cur.job.text.boxes if core.is_fix_box(b)]
         self.cur.job.text.boxes = list(self.view_orig.boxes)
         self.cur.hints = list(self.view_orig.hints)
         self.cur.status = self._box_status(self.cur)
+        after_imgs = [b for b in self.cur.job.text.boxes if core.is_fix_box(b)]
+        if before_imgs != after_imgs and self.cur.job.text.mode == "copy":
+            self._reread_quiet()
         self.refresh_reel_row(self.cur)
         self.schedule_preview()
 
@@ -1172,6 +1192,8 @@ class Main(QMainWindow):
         boxes = core.auto_text_boxes(frame)
         if not boxes:
             self.status.setText("Não achei a frase sozinho — arraste em volta dela no quadro Original.")
+        imgs = [b for b in self.cur.job.text.boxes if core.is_fix_box(b)]
+        boxes = [b for b in boxes if not core.inside_image(b, imgs)] + imgs  # mantém imagens marcadas
         self.cur.job.text.boxes = boxes
         _read_phrase_into(self.cur.job.text, frame)
         self._show_phrase(self.cur.job.text)
@@ -1185,11 +1207,24 @@ class Main(QMainWindow):
             return "marque a frase"
         return "pronto"
 
+    def _toggle_fix_mode(self, on: bool) -> None:
+        self.view_orig.fix_mode = on
+        self.view_orig.update()
+
     def _show_phrase(self, t: core.TextSettings) -> None:
         if self.phrase_edit.toPlainText() != t.phrase:
             self.phrase_edit.blockSignals(True)
             self.phrase_edit.setPlainText(t.phrase)
             self.phrase_edit.blockSignals(False)
+
+    def _reread_quiet(self) -> None:
+        """Relê a frase sem apagar o que o usuário já editou (ex.: depois de marcar uma imagem)."""
+        if self.cur is None or not self.cur.job.cut:
+            return
+        frame = core.read_frame(self.cur.job.reel, self.cur.job.cut * 0.75)
+        if frame is not None:
+            _read_phrase_into(self.cur.job.text, frame)
+            self._show_phrase(self.cur.job.text)
 
     def reread_phrase(self) -> None:
         if self.cur is None:
