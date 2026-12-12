@@ -509,9 +509,17 @@ def is_fix_box(box) -> bool:
     """Caixa de correção manual ([corrigir]): copia a área inteira do quadro original.
 
     Caixas normais são (x0, y0, x1, y1); a de correção tem um 5º valor verdadeiro,
-    igual à caixa "inteira" do programa original.
+    igual à caixa "inteira" do programa original. Pode ter 9 elementos
+    (sx0, sy0, sx1, sy1, 1, dx0, dy0, dx1, dy1) quando movida/redimensionada no resultado.
     """
     return len(box) > 4 and bool(box[4])
+
+
+def fix_box_dst(box) -> tuple[int, int, int, int]:
+    """Retângulo de destino (dx0, dy0, dx1, dy1) onde uma caixa de imagem é colada no resultado."""
+    if is_fix_box(box) and len(box) >= 9:
+        return (int(box[5]), int(box[6]), int(box[7]), int(box[8]))
+    return (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
 
 
 def inside_image(box, images: list) -> bool:
@@ -1493,6 +1501,96 @@ def resolve_outline(frame_bgr: np.ndarray, settings: TextSettings) -> bool:
     return outline_is_dark(frame_bgr, settings.boxes, settings.key_color, settings.tolerance)
 
 
+def rewrite_block_rects(w: int, h: int, settings: TextSettings) -> list[tuple[int, int, int, int]]:
+    """Retângulos (x0, y0, x1, y1) em coordenadas do vídeo de cada bloco de texto reescrito."""
+    txt = settings.phrase.strip("\n")
+    if not txt.strip():
+        return []
+    blocks = [b for b in txt.split("\n\n") if b.strip()]
+    layouts = settings.layouts or []
+    if len(layouts) < len(blocks) and layouts:
+        blocks = blocks[: len(layouts) - 1] + ["\n".join(blocks[len(layouts) - 1 :])]
+    scale = max(0.3, min(2.0, float(getattr(settings, "font_scale", 1.0))))
+    dummy_draw = ImageDraw.Draw(Image.new("L", (1, 1)))
+    rects: list[tuple[int, int, int, int]] = []
+    for i, block in enumerate(blocks):
+        lay = layouts[i] if i < len(layouts) else {
+            "cx": w / 2.0, "top": h * settings.pos_y, "cap": settings.font_size * 0.72,
+            "pitch": settings.font_size * 1.25, "outline": True, "color": settings.color,
+        }
+        orig_cap = float(lay["cap"])
+        orig_pitch = float(lay["pitch"])
+        cap = orig_cap * scale
+        pitch = orig_pitch * scale
+        size = max(10, int(round((lay.get("size") or _fit_font_size(orig_cap)) * scale)))
+        font = _font(size)
+        efont = _emoji_font(size)
+        pool = lay.get("emoji_imgs") or []
+        lines = block.split("\n")
+        orig_h = (len(lines) - 1) * orig_pitch + orig_cap
+        total_h = (len(lines) - 1) * pitch + cap
+        top = float(lay["top"]) + (orig_h - total_h) / 2.0
+        box = lay.get("box")
+        if box and len(box) >= 4:
+            by0, by1 = float(box[1]), float(box[3])
+            if top + total_h > by1 + cap * 0.5:
+                top = by0 + max(0.0, ((by1 - by0) - total_h) / 2.0)
+        if top + total_h > h - 12:
+            top = max(12.0, h - 12.0 - total_h)
+        max_w = 0.0
+        for line in lines:
+            lw = 0.0
+            for seg, is_e in _segments(line):
+                if is_e and (efont is not None or pool):
+                    lw += len(_emoji_clusters(seg)) * size * 1.15
+                else:
+                    lw += dummy_draw.textlength(seg, font=font)
+            max_w = max(max_w, lw)
+        pad = max(10.0, cap * 0.25)
+        cx = float(lay["cx"])
+        x0 = max(0, int(round(cx - max_w / 2.0 - pad)))
+        x1 = min(w, int(round(cx + max_w / 2.0 + pad)))
+        y0 = max(0, int(round(top - pad)))
+        y1 = min(h, int(round(top + total_h + pad * 1.4)))
+        rects.append((x0, y0, max(x0 + 20, x1), max(y0 + 20, y1)))
+    return rects
+
+
+def _paste_box(
+    out: np.ndarray,
+    fg: np.ndarray,
+    alpha: np.ndarray,
+    box,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    w: int,
+    h: int,
+) -> None:
+    """Cola o recorte `fg` com máscara `alpha` no destino (suporta caixa de imagem movida/redimensionada)."""
+    if is_fix_box(box) and len(box) >= 9:
+        dx0, dy0, dx1, dy1 = int(box[5]), int(box[6]), int(box[7]), int(box[8])
+        dw, dh = max(4, dx1 - dx0), max(4, dy1 - dy0)
+        fg_r = cv2.resize(fg, (dw, dh), interpolation=cv2.INTER_AREA if dw < fg.shape[1] else cv2.INTER_CUBIC)
+        a_r = cv2.resize(alpha[:, :, 0], (dw, dh), interpolation=cv2.INTER_LINEAR)[:, :, None]
+        cx0, cy0 = max(0, dx0), max(0, dy0)
+        cx1, cy1 = min(w, dx0 + dw), min(h, dy0 + dh)
+        if cx1 <= cx0 or cy1 <= cy0:
+            return
+        sx0, sy0 = cx0 - dx0, cy0 - dy0
+        sx1, sy1 = sx0 + (cx1 - cx0), sy0 + (cy1 - cy0)
+        fg_c = fg_r[sy0:sy1, sx0:sx1]
+        a_c = a_r[sy0:sy1, sx0:sx1]
+        out[cy0:cy1, cx0:cx1] = (
+            fg_c.astype(np.float32) * a_c + out[cy0:cy1, cx0:cx1].astype(np.float32) * (1.0 - a_c)
+        ).astype(np.uint8)
+    else:
+        out[y0:y1, x0:x1] = (
+            fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
+        ).astype(np.uint8)
+
+
 def compose(
     new_bg_bgr: np.ndarray,
     orig_frame_bgr: np.ndarray,
@@ -1518,9 +1616,7 @@ def compose(
             else:
                 alpha_2d, fg = _box_alpha(roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h))
             alpha = alpha_2d[:, :, None]
-            out[y0:y1, x0:x1] = (
-                fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
-            ).astype(np.uint8)
+            _paste_box(out, fg, alpha, box, x0, y0, x1, y1, w, h)
     if text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
         out = apply_layer(out, text_layer)
     return out
@@ -1574,9 +1670,7 @@ class ComposeCache:
                         )
                     alpha = alpha_2d[:, :, None]
                     self.boxes[idx] = (roi.copy(), alpha)
-                out[y0:y1, x0:x1] = (
-                    fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
-                ).astype(np.uint8)
+                _paste_box(out, fg, alpha, box, x0, y0, x1, y1, w, h)
         if text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
             out = apply_layer(out, text_layer)
         self.last_out = out

@@ -353,6 +353,182 @@ class FrameView(QFrame):
         self.update()
 
 
+class ResultView(FrameView):
+    """Prévia do resultado com arrastar para mover e redimensionar textos e imagens."""
+
+    dragStarted = Signal(str, int)
+    itemTransformed = Signal(str, int, str, tuple, tuple, bool)  # kind, idx, mode, orig_rect, new_rect, final
+    addTextRequested = Signal(int, int)
+    removeTextRequested = Signal(int)
+    resetImageRequested = Signal(int)
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(title, editable=False, parent=parent)
+        self.overlays: list[dict] = []  # {"kind": "text"|"write"|"image", "index": int, "rect": (x0,y0,x1,y1)}
+        self._hover_idx: int = -1
+        self._drag_idx: int = -1
+        self._drag_mode: str = ""  # "move" | "resize"
+        self._drag_start_v: tuple[int, int] = (0, 0)
+        self._drag_orig_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._drag_cur_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._last_live_emit: float = 0.0
+
+    def set_overlays(self, overlays: list[dict]) -> None:
+        self.overlays = overlays
+        if self._hover_idx >= len(self.overlays):
+            self._hover_idx = -1
+        self.update()
+
+    def _to_widget_rect(self, vrect: tuple[int, int, int, int]) -> QRectF:
+        r = self._rect()
+        if r.isEmpty() or self.img is None:
+            return QRectF()
+        sx = r.width() / max(1, self.img.width())
+        sy = r.height() / max(1, self.img.height())
+        x0, y0, x1, y1 = vrect
+        return QRectF(r.x() + x0 * sx, r.y() + y0 * sy, (x1 - x0) * sx, (y1 - y0) * sy)
+
+    def _handle_rect(self, wrect: QRectF) -> QRectF:
+        hs = 12.0
+        return QRectF(wrect.right() - hs / 2.0, wrect.bottom() - hs / 2.0, hs, hs)
+
+    def _hit_overlay(self, pt: QPoint) -> tuple[int, str]:
+        p = QPointF(pt)
+        for i in range(len(self.overlays) - 1, -1, -1):
+            wr = self._to_widget_rect(self.overlays[i]["rect"])
+            hr = self._handle_rect(wr).adjusted(-4, -4, 4, 4)
+            if hr.contains(p):
+                return i, "resize"
+            if wr.contains(p):
+                return i, "move"
+        return -1, ""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.img is None or self.img.isNull():
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        active = self._drag_idx if self._drag_idx >= 0 else self._hover_idx
+        if 0 <= active < len(self.overlays):
+            ov = self.overlays[active]
+            vrect = self._drag_cur_rect if self._drag_idx >= 0 else ov["rect"]
+            wr = self._to_widget_rect(vrect)
+            col = QColor(ACCENT if ov["kind"] == "image" else YELLOW)
+            fill = QColor(col)
+            fill.setAlpha(28 if self._drag_idx >= 0 else 16)
+            p.setPen(QPen(col, 2, Qt.PenStyle.SolidLine if self._drag_idx >= 0 else Qt.PenStyle.DashLine))
+            p.setBrush(fill)
+            p.drawRoundedRect(wr, 4, 4)
+            # Alça de redimensionamento no canto inferior direito
+            hr = self._handle_rect(wr)
+            p.setPen(QPen(QColor("#FFFFFF"), 1.5))
+            p.setBrush(col)
+            p.drawRoundedRect(hr, 2, 2)
+
+    def mousePressEvent(self, event) -> None:
+        if self.img is None or self.img.isNull():
+            return
+        pt = event.position().toPoint()
+        if event.button() == Qt.MouseButton.RightButton and self._rect().contains(pt):
+            idx, _ = self._hit_overlay(pt)
+            vx, vy = self._to_video(pt)
+            menu = QMenu(self)
+            menu.addAction("➕ Adicionar texto aqui", lambda: self.addTextRequested.emit(vx, vy))
+            if idx >= 0:
+                ov = self.overlays[idx]
+                if ov["kind"] == "text":
+                    menu.addAction("Remover este bloco de texto", lambda i=ov["index"]: self.removeTextRequested.emit(i))
+                elif ov["kind"] == "image":
+                    menu.addAction("Resetar posição/tamanho da imagem", lambda i=ov["index"]: self.resetImageRequested.emit(i))
+            menu.exec(self.mapToGlobal(pt))
+            return
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            idx, mode = self._hit_overlay(pt)
+            if idx >= 0:
+                self._drag_idx = idx
+                self._drag_mode = mode
+                self._drag_start_v = self._to_video(pt)
+                self._drag_orig_rect = tuple(self.overlays[idx]["rect"])
+                self._drag_cur_rect = self._drag_orig_rect
+                self._last_live_emit = 0.0
+                ov = self.overlays[idx]
+                self.dragStarted.emit(ov["kind"], ov["index"])
+                self.update()
+
+    def _compute_drag_rect(self, pt: QPoint) -> tuple[int, int, int, int]:
+        vx, vy = self._to_video(pt)
+        sx, sy = self._drag_start_v
+        x0, y0, x1, y1 = self._drag_orig_rect
+        W, H = self.img.width(), self.img.height()
+        if self._drag_mode == "move":
+            dx = vx - sx
+            dy = vy - sy
+            nw, nh = x1 - x0, y1 - y0
+            nx0 = max(0, min(W - nw, x0 + dx))
+            ny0 = max(0, min(H - nh, y0 + dy))
+            return (int(nx0), int(ny0), int(nx0 + nw), int(ny0 + nh))
+        # resize mantendo proporção a partir do canto superior esquerdo (ou centro)
+        ow = max(12, x1 - x0)
+        oh = max(12, y1 - y0)
+        scale_x = (vx - x0) / float(ow)
+        scale_y = (vy - y0) / float(oh)
+        sc = max(0.35, min(3.0, max(scale_x, scale_y)))
+        nw = max(16, int(round(ow * sc)))
+        nh = max(16, int(round(oh * sc)))
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        if self.overlays[self._drag_idx]["kind"] == "image":
+            nx0, ny0 = x0, y0
+        else:
+            nx0 = int(round(cx - nw / 2.0))
+            ny0 = int(round(cy - nh / 2.0))
+        nx0 = max(0, min(W - 16, nx0))
+        ny0 = max(0, min(H - 16, ny0))
+        return (nx0, ny0, min(W, nx0 + nw), min(H, ny0 + nh))
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.img is None or self.img.isNull():
+            return
+        pt = event.position().toPoint()
+        if self._drag_idx >= 0:
+            self._drag_cur_rect = self._compute_drag_rect(pt)
+            now = time.monotonic()
+            if now - self._last_live_emit >= 0.08:
+                self._last_live_emit = now
+                ov = self.overlays[self._drag_idx]
+                self.itemTransformed.emit(
+                    ov["kind"], ov["index"], self._drag_mode, self._drag_orig_rect, self._drag_cur_rect, False
+                )
+            self.update()
+            return
+        idx, mode = self._hit_overlay(pt)
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            self.update()
+        if mode == "resize":
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif mode == "move":
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._drag_idx < 0 or event.button() != Qt.MouseButton.LeftButton:
+            return
+        pt = event.position().toPoint()
+        new_rect = self._compute_drag_rect(pt)
+        ov = self.overlays[self._drag_idx]
+        orig = self._drag_orig_rect
+        mode = self._drag_mode
+        self._drag_idx = -1
+        self._drag_mode = ""
+        if new_rect != orig:
+            self.itemTransformed.emit(ov["kind"], ov["index"], mode, orig, new_rect, True)
+        self.update()
+
+
 _PROJECT_CORE_KEYS = {"reel", "photo", "cut", "fit", "pos_y", "kenburns", "text"}
 
 
@@ -556,7 +732,12 @@ class Main(QMainWindow):
         self.view_orig = FrameView("Original: arraste pra marcar a frase", editable=True)
         self.view_orig.boxesChanged.connect(self.on_boxes_changed)
         self.view_orig.colorPicked.connect(self.on_color_picked)
-        self.view_res = FrameView("Resultado", editable=False)
+        self.view_res = ResultView("Resultado: arraste texto/imagem")
+        self.view_res.dragStarted.connect(self._on_res_drag_start)
+        self.view_res.itemTransformed.connect(self._on_res_transform)
+        self.view_res.addTextRequested.connect(self.add_new_text_block)
+        self.view_res.removeTextRequested.connect(self.remove_text_block)
+        self.view_res.resetImageRequested.connect(self.reset_fix_image)
         viewers.addWidget(self.view_orig, 1)
         viewers.addWidget(self.view_res, 1)
         center_col.addLayout(viewers, 1)
@@ -684,9 +865,13 @@ class Main(QMainWindow):
         box_btns = QHBoxLayout()
         btn_auto_b = QPushButton("Detectar frase")
         btn_auto_b.clicked.connect(self.auto_boxes)
+        btn_add_txt = QPushButton("+ Texto")
+        btn_add_txt.setToolTip("Adiciona um novo bloco de texto editável que você pode arrastar no Resultado")
+        btn_add_txt.clicked.connect(lambda: self.add_new_text_block())
         btn_clr_b = QPushButton("Limpar caixas")
         btn_clr_b.clicked.connect(self.clear_boxes)
         box_btns.addWidget(btn_auto_b)
+        box_btns.addWidget(btn_add_txt)
         box_btns.addWidget(btn_clr_b)
         cb_lay.addLayout(box_btns)
 
@@ -2033,6 +2218,184 @@ class Main(QMainWindow):
         save_config(self.cfg)
         self.schedule_preview()
 
+    def refresh_result_overlays(self) -> None:
+        item = self.cur
+        if item is None or not item.ready or self.view_res.img is None or self.view_res.img.isNull():
+            self.view_res.set_overlays([])
+            return
+        w = self.view_res.img.width()
+        h = self.view_res.img.height()
+        ts = item.job.text
+        overlays: list[dict] = []
+        if ts.mode == "copy":
+            for b_idx, box in enumerate(ts.boxes):
+                if core.is_fix_box(box):
+                    overlays.append({"kind": "image", "index": b_idx, "rect": core.fix_box_dst(box)})
+            if core.uses_rewrite(ts):
+                for t_idx, rect in enumerate(core.rewrite_block_rects(w, h, ts)):
+                    overlays.append({"kind": "text", "index": t_idx, "rect": rect})
+        elif ts.mode == "write" and ts.text.strip():
+            lines = [ln for ln in ts.text.strip().splitlines() if ln.strip()]
+            n_lines = max(1, len(lines))
+            line_h = int(round(ts.font_size * 1.25))
+            box_h = max(36, n_lines * line_h + 24)
+            y0 = max(0, int(round(h * ts.pos_y - 12)))
+            y1 = min(h, y0 + box_h)
+            x0 = int(w * 0.08)
+            x1 = int(w * 0.92)
+            overlays.append({"kind": "write", "index": 0, "rect": (x0, y0, x1, y1)})
+        self.view_res.set_overlays(overlays)
+
+    def add_new_text_block(self, vx: int | None = None, vy: int | None = None) -> None:
+        if self.cur is None or not self.cur.ready:
+            return
+        j = self.cur.job
+        ts = j.text
+        w = j.info.width if j.info else (self.view_res.img.width() if self.view_res.img else 720)
+        h = j.info.height if j.info else (self.view_res.img.height() if self.view_res.img else 1280)
+        if ts.mode != "copy":
+            ts.mode = "copy"
+            self.loading_ui = True
+            self.rb_copy.setChecked(True)
+            self.loading_ui = False
+            self._sync_mode_boxes()
+        if not ts.rewrite:
+            ts.rewrite = True
+            self.loading_ui = True
+            self.rewrite_cb.setChecked(True)
+            self.loading_ui = False
+            self._sync_mode_boxes()
+
+        blocks = [b for b in ts.phrase.strip("\n").split("\n\n") if b.strip()]
+        while len(ts.layouts) < len(blocks):
+            ts.layouts.append({
+                "cx": w / 2.0,
+                "top": h * 0.35 + len(ts.layouts) * 90.0,
+                "cap": 38.0,
+                "pitch": 52.0,
+                "size": 52,
+                "outline": True,
+                "color": list(ts.key_color),
+            })
+
+        cx = float(vx) if vx is not None else w / 2.0
+        top = float(vy) - 22.0 if vy is not None else h * 0.48
+        top = max(20.0, min(float(h) - 80.0, top))
+        ref_lay = ts.layouts[-1] if ts.layouts else None
+        size = int(ref_lay.get("size", 52)) if ref_lay else 52
+        cap = float(ref_lay.get("cap", size * 0.72)) if ref_lay else size * 0.72
+        pitch = float(ref_lay.get("pitch", cap * 1.35)) if ref_lay else cap * 1.35
+        ts.layouts.append({
+            "cx": cx,
+            "top": top,
+            "cap": cap,
+            "pitch": pitch,
+            "size": size,
+            "outline": bool(ref_lay.get("outline", True)) if ref_lay else True,
+            "color": list(ref_lay.get("color", ts.key_color)) if ref_lay else list(ts.key_color),
+        })
+        blocks.append("Novo texto")
+        ts.phrase = "\n\n".join(blocks)
+        self._show_phrase(ts)
+        self._mark_dirty()
+        self.status.setText("Texto adicionado — edite na caixa e arraste no Resultado para mover ou redimensionar.")
+        self.refresh_result_overlays()
+        self.schedule_preview()
+        self.phrase_edit.setFocus()
+
+    def remove_text_block(self, idx: int) -> None:
+        if self.cur is None:
+            return
+        ts = self.cur.job.text
+        blocks = [b for b in ts.phrase.strip("\n").split("\n\n") if b.strip()]
+        if 0 <= idx < len(blocks):
+            blocks.pop(idx)
+            if idx < len(ts.layouts):
+                ts.layouts.pop(idx)
+            ts.phrase = "\n\n".join(blocks)
+            self._show_phrase(ts)
+            self._mark_dirty()
+            self.refresh_result_overlays()
+            self.schedule_preview()
+
+    def reset_fix_image(self, box_idx: int) -> None:
+        if self.cur is None:
+            return
+        boxes = self.cur.job.text.boxes
+        if 0 <= box_idx < len(boxes) and core.is_fix_box(boxes[box_idx]):
+            b = boxes[box_idx]
+            boxes[box_idx] = (int(b[0]), int(b[1]), int(b[2]), int(b[3]), 1)
+            self._mark_dirty()
+            self.refresh_result_overlays()
+            self.schedule_preview()
+
+    def _on_res_drag_start(self, kind: str, idx: int) -> None:
+        if self.cur is None:
+            self._drag_snapshot = None
+            return
+        ts = self.cur.job.text
+        if kind == "text" and 0 <= idx < len(ts.layouts):
+            self._drag_snapshot = copy.deepcopy(ts.layouts[idx])
+        elif kind == "image" and 0 <= idx < len(ts.boxes):
+            self._drag_snapshot = tuple(ts.boxes[idx])
+        elif kind == "write":
+            self._drag_snapshot = (ts.pos_y, ts.font_size)
+        else:
+            self._drag_snapshot = None
+
+    def _on_res_transform(self, kind: str, idx: int, mode: str, orig_rect: tuple, new_rect: tuple, final: bool) -> None:
+        if self.cur is None or getattr(self, "_drag_snapshot", None) is None:
+            return
+        ts = self.cur.job.text
+        h = self.view_res.img.height() if self.view_res.img is not None else 1280
+        if kind == "text" and 0 <= idx < len(ts.layouts):
+            snap = self._drag_snapshot
+            lay = copy.deepcopy(snap)
+            if mode == "move":
+                dx = new_rect[0] - orig_rect[0]
+                dy = new_rect[1] - orig_rect[1]
+                lay["cx"] = float(snap["cx"]) + dx
+                lay["top"] = float(snap["top"]) + dy
+                lay.pop("box", None)
+            else:
+                oh = max(12.0, float(orig_rect[3] - orig_rect[1]))
+                nh = max(12.0, float(new_rect[3] - new_rect[1]))
+                sc = max(0.35, min(3.0, nh / oh))
+                base_size = float(snap.get("size") or core._fit_font_size(float(snap["cap"])))
+                lay["size"] = max(10, int(round(base_size * sc)))
+                lay["cap"] = max(8.0, float(snap["cap"]) * sc)
+                lay["pitch"] = max(10.0, float(snap["pitch"]) * sc)
+                lay["cx"] = (new_rect[0] + new_rect[2]) / 2.0
+                lay["top"] = float(snap["top"]) + (orig_rect[3] - orig_rect[1] - (new_rect[3] - new_rect[1])) / 2.0
+                lay.pop("box", None)
+            ts.layouts[idx] = lay
+        elif kind == "image" and 0 <= idx < len(ts.boxes):
+            snap = self._drag_snapshot
+            sx0, sy0, sx1, sy1 = int(snap[0]), int(snap[1]), int(snap[2]), int(snap[3])
+            dx0, dy0, dx1, dy1 = (int(v) for v in new_rect)
+            ts.boxes[idx] = (sx0, sy0, sx1, sy1, 1, dx0, dy0, dx1, dy1)
+        elif kind == "write":
+            orig_py, orig_fs = self._drag_snapshot
+            self.loading_ui = True
+            try:
+                if mode == "move":
+                    dy = new_rect[1] - orig_rect[1]
+                    ts.pos_y = round(max(0.05, min(0.90, orig_py + dy / max(1.0, float(h)))), 3)
+                    self.text_y.setValue(ts.pos_y)
+                else:
+                    oh = max(12.0, float(orig_rect[3] - orig_rect[1]))
+                    nh = max(12.0, float(new_rect[3] - new_rect[1]))
+                    ts.font_size = max(20, min(110, int(round(orig_fs * (nh / oh)))))
+                    self.font_size.setValue(ts.font_size)
+            finally:
+                self.loading_ui = False
+
+        if final:
+            self._drag_snapshot = None
+            self._mark_dirty()
+        self.refresh_result_overlays()
+        self.schedule_preview()
+
     def schedule_preview(self) -> None:
         if self.cur is None or not self.cur.ready:
             return
@@ -2063,6 +2426,7 @@ class Main(QMainWindow):
         if pid == self.preview_id:
             self.view_orig.set_frame(orig)
             self.view_res.set_frame(res)
+            self.refresh_result_overlays()
         self._end_preview()
 
     def build_tasks(self) -> list[tuple[core.Job, str]]:
