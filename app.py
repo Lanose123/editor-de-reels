@@ -4,11 +4,12 @@ from __future__ import annotations
 import copy
 import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, QFileSystemWatcher, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
 
 import core
 import emojis
+import projeto
 from ui_common import (
     ACCENT,
     APP_NAME,
@@ -56,6 +58,8 @@ from ui_common import (
     PINK,
     RED,
     STYLESHEET,
+    SURF,
+    SURF2,
     TEXT,
     YELLOW,
     SliderRow,
@@ -349,12 +353,18 @@ class FrameView(QFrame):
         self.update()
 
 
+_PROJECT_CORE_KEYS = {"reel", "photo", "cut", "fit", "pos_y", "kenburns", "text"}
+
+
 class ReelItem:
     def __init__(self, path: str) -> None:
         self.job = core.Job(reel=path)
         self.manual_photo = False
         self.status = "analisando…"
         self.ready = False
+        self.revisado = False
+        self.notas = ""
+        self.extra: dict = {}
         self.hints: list[tuple[int, int, int, int]] = []
         self.thumb: QIcon = QIcon()
 
@@ -382,9 +392,23 @@ class Main(QMainWindow):
         self.cancel_flag = False
         self.loading_ui = False
         self._workers: set[Worker] = set()
+        self.project_path: Path | None = None
+        self.project_info: dict = {}
+        self.project_dirty = False
+        self._project_load_id = 0
+        self._project_sig: tuple[int, int] | None = None
+        self._ignore_watch_until = 0.0
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.fileChanged.connect(self._on_watched_change)
+        self._watcher.directoryChanged.connect(self._on_watched_change)
+        self._reload_timer = QTimer(self)
+        self._reload_timer.setSingleShot(True)
+        self._reload_timer.setInterval(500)
+        self._reload_timer.timeout.connect(self._reload_watched_project)
 
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
+        self._build_menubar()
         self.setMinimumSize(920, 600)
         screen = QApplication.primaryScreen()
         if screen is not None:
@@ -858,6 +882,283 @@ class Main(QMainWindow):
         lay.addWidget(credit)
         return sb
 
+    def _build_menubar(self) -> None:
+        mb = self.menuBar()
+        mb.setStyleSheet(
+            f"QMenuBar {{ background: {SURF}; border-bottom: 1px solid {BORDER}; padding: 2px 6px; }}"
+            f"QMenuBar::item {{ padding: 4px 10px; border-radius: 4px; }}"
+            f"QMenuBar::item:selected {{ background: {SURF2}; }}"
+            f"QMenu {{ background: {SURF}; border: 1px solid {BORDER}; padding: 4px; }}"
+            f"QMenu::item {{ padding: 6px 24px 6px 12px; border-radius: 4px; }}"
+            f"QMenu::item:selected {{ background: {ACCENT}; color: #FFFFFF; }}"
+        )
+        m_arq = mb.addMenu("Arquivo")
+
+        act_open = QAction("Importar projeto…", self)
+        act_open.setShortcut(QKeySequence("Ctrl+O"))
+        act_open.triggered.connect(self.import_project_dialog)
+        m_arq.addAction(act_open)
+
+        act_save = QAction("Exportar projeto…", self)
+        act_save.setShortcut(QKeySequence("Ctrl+S"))
+        act_save.triggered.connect(self.export_project)
+        m_arq.addAction(act_save)
+
+        act_save_as = QAction("Exportar projeto como…", self)
+        act_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        act_save_as.triggered.connect(self.export_project_as)
+        m_arq.addAction(act_save_as)
+
+    def _update_window_title(self) -> None:
+        if self.project_path is not None:
+            mark = " *" if self.project_dirty else ""
+            self.setWindowTitle(f"{APP_NAME} — {self.project_path.name}{mark}")
+        else:
+            self.setWindowTitle(APP_NAME)
+
+    def _mark_dirty(self) -> None:
+        if self.loading_ui:
+            return
+        if not self.project_dirty:
+            self.project_dirty = True
+            self._update_window_title()
+
+    @staticmethod
+    def _file_sig(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _watch_project(self, path: Path | None) -> None:
+        files = self._watcher.files()
+        if files:
+            self._watcher.removePaths(files)
+        dirs = self._watcher.directories()
+        if dirs:
+            self._watcher.removePaths(dirs)
+        if path is not None:
+            if path.parent.exists():
+                self._watcher.addPath(str(path.parent))
+            if path.exists():
+                self._watcher.addPath(str(path))
+            self._project_sig = self._file_sig(path)
+        else:
+            self._project_sig = None
+
+    def _on_watched_change(self, _changed_path: str) -> None:
+        if self.project_path is None or time.monotonic() < self._ignore_watch_until:
+            return
+        self._reload_timer.start()
+
+    def _reload_watched_project(self) -> None:
+        if self.project_path is None or time.monotonic() < self._ignore_watch_until:
+            return
+        path = self.project_path
+        if not path.exists():
+            return
+        # Re-adiciona ao watcher caso o Git tenha trocado o arquivo inteiro
+        if str(path) not in self._watcher.files():
+            self._watcher.addPath(str(path))
+        new_sig = self._file_sig(path)
+        if new_sig == self._project_sig:
+            return
+        self._project_sig = new_sig
+        if self.project_dirty:
+            ans = QMessageBox.question(
+                self,
+                APP_NAME,
+                f"O arquivo '{path.name}' foi alterado no disco, mas você tem edições não salvas.\n\n"
+                "Deseja recarregar o projeto e descartar suas alterações?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        self.import_project(path, from_reload=True)
+
+    def import_project_dialog(self) -> None:
+        start_dir = str(self.project_path.parent) if self.project_path else str(Path.cwd())
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Importar projeto",
+            start_dir,
+            f"Projeto do Editor de Reels (*{projeto.EXTENSAO})",
+        )
+        if path:
+            self.import_project(path)
+
+    def import_project(self, path: str | Path, from_reload: bool = False) -> bool:
+        if self.exporting:
+            return False
+        proj_path = Path(path).resolve()
+        try:
+            jobs, raw, info = projeto.carregar(proj_path)
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, f"Não foi possível abrir o projeto:\n{exc}")
+            return False
+
+        prev_name = Path(self.cur.job.reel).name if self.cur is not None else None
+        self._project_load_id += 1
+        load_id = self._project_load_id
+
+        # Limpa listas mantendo cache de fotos já carregadas que continuam sendo usadas
+        used_photos: list[str] = []
+        seen_photos: set[str] = set()
+        for j in jobs:
+            if j.photo and j.photo not in seen_photos:
+                seen_photos.add(j.photo)
+                used_photos.append(j.photo)
+        self.photo_cache = {k: v for k, v in self.photo_cache.items() if k in seen_photos}
+
+        self.loading_ui = True
+        try:
+            self.items.clear()
+            self.reel_list.clear()
+            self.photos.clear()
+            self.photo_list.clear()
+            self.cur = None
+            self.view_orig.set_frame(None)
+            self.view_res.set_frame(None)
+            self.view_orig.boxes = []
+            self.view_orig.hints = []
+
+            for p in used_photos:
+                self.photos.append(p)
+                li = QListWidgetItem(Path(p).stem)
+                li.setToolTip(p)
+                try:
+                    bgr = self.photo_cache.get(p)
+                    if bgr is None:
+                        bgr = core.load_photo(p)
+                        self.photo_cache[p] = bgr
+                    li.setIcon(thumb_icon(bgr))
+                except Exception:
+                    li.setText(f"(erro) {Path(p).name}")
+                self.photo_list.addItem(li)
+
+            for job, r in zip(jobs, raw):
+                it = ReelItem(job.reel)
+                it.job = job
+                it.manual_photo = True
+                it.ready = True
+                it.revisado = bool(r.get("revisado", False))
+                it.notas = str(r.get("notas", "") or "")
+                it.extra = {k: v for k, v in r.items() if k not in _PROJECT_CORE_KEYS}
+                it.status = "pronto" if (job.text.mode != "copy" or job.text.boxes) else "marque a frase"
+                self.items.append(it)
+                li = QListWidgetItem(self._reel_text(it))
+                if it.notas:
+                    li.setToolTip(it.notas)
+                self.reel_list.addItem(li)
+                self.refresh_reel_row(it)
+                self.start(
+                    self._load_project_thumb,
+                    it,
+                    on_done=lambda res, item=it, lid=load_id: self._on_project_thumb(item, res, lid),
+                )
+        finally:
+            self.loading_ui = False
+
+        self.project_path = proj_path
+        self.project_info = dict(info) if isinstance(info, dict) else {}
+        self.project_dirty = False
+        self._update_window_title()
+        self._watch_project(proj_path)
+
+        sel_row = 0
+        if prev_name is not None:
+            for idx, it in enumerate(self.items):
+                if Path(it.job.reel).name == prev_name:
+                    sel_row = idx
+                    break
+        if self.items:
+            self.reel_list.setCurrentRow(sel_row)
+            self.on_select_reel(sel_row)
+        else:
+            self.settings_box.setEnabled(False)
+
+        self.update_summary()
+        if from_reload:
+            self.status.setText("Projeto atualizado (git pull)")
+        else:
+            self.status.setText(f"Projeto carregado: {proj_path.name} ({len(self.items)} Reels)")
+        return True
+
+    @staticmethod
+    def _load_project_thumb(item: ReelItem) -> tuple[core.VideoInfo | None, QIcon | None]:
+        info = item.job.info
+        if info is None:
+            try:
+                info = core.probe(item.job.reel)
+            except Exception:
+                info = None
+        icon = None
+        try:
+            frame = core.read_frame(item.job.reel, max(0.05, item.job.cut * 0.5))
+            if frame is not None:
+                icon = thumb_icon(frame)
+        except Exception:
+            icon = None
+        return info, icon
+
+    def _on_project_thumb(self, item: ReelItem, result, load_id: int) -> None:
+        if load_id != self._project_load_id or item not in self.items:
+            return
+        info, icon = result
+        if info is not None and item.job.info is None:
+            item.job.info = info
+        if icon is not None:
+            item.thumb = icon
+        self.refresh_reel_row(item)
+
+    def _save_project_to(self, path: Path) -> bool:
+        if not path.suffix:
+            path = path.with_suffix(projeto.EXTENSAO)
+        jobs = [it.job for it in self.items]
+        extras = []
+        for it in self.items:
+            ex = dict(it.extra)
+            if it.revisado:
+                ex["revisado"] = True
+            else:
+                ex.pop("revisado", None)
+            if it.notas.strip():
+                ex["notas"] = it.notas.strip()
+            else:
+                ex.pop("notas", None)
+            extras.append(ex)
+        try:
+            self._ignore_watch_until = time.monotonic() + 1.5
+            projeto.salvar(path, jobs, extras=extras, info=self.project_info)
+        except Exception as exc:
+            QMessageBox.warning(self, APP_NAME, f"Não foi possível salvar o projeto:\n{exc}")
+            return False
+        self.project_path = path.resolve()
+        self.project_dirty = False
+        self._update_window_title()
+        self._watch_project(self.project_path)
+        self.status.setText(f"Projeto salvo em {self.project_path.name}")
+        return True
+
+    def export_project(self) -> None:
+        if self.project_path is not None:
+            self._save_project_to(self.project_path)
+        else:
+            self.export_project_as()
+
+    def export_project_as(self) -> None:
+        suggested = str(self.project_path) if self.project_path else str(Path.cwd() / f"projeto{projeto.EXTENSAO}")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar projeto",
+            suggested,
+            f"Projeto do Editor de Reels (*{projeto.EXTENSAO})",
+        )
+        if path:
+            self._save_project_to(Path(path))
+
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
@@ -875,6 +1176,10 @@ class Main(QMainWindow):
         self.add_paths(paths)
 
     def add_paths(self, paths: list[str]) -> None:
+        projs = [p for p in paths if Path(p).suffix.lower() == projeto.EXTENSAO]
+        if projs:
+            self.import_project(projs[0])
+            return
         videos = [p for p in paths if Path(p).suffix.lower() in core.VIDEO_EXT]
         images = [p for p in paths if Path(p).suffix.lower() in core.IMAGE_EXT]
         if videos:
@@ -1136,10 +1441,12 @@ class Main(QMainWindow):
 
     def _reel_text(self, item: ReelItem) -> str:
         name = Path(item.job.reel).stem
-        parts = [name]
+        prefix = "✓ " if item.revisado else ""
+        parts = [f"{prefix}{name}"]
         if item.ready and item.job.info:
-            extra = ""
-            parts.append(f"foto até {item.job.cut:.2f}s • {item.job.info.duration:.0f}s total{extra}")
+            parts.append(f"foto até {item.job.cut:.2f}s • {item.job.info.duration:.0f}s total")
+        elif item.ready:
+            parts.append(f"foto até {item.job.cut:.2f}s")
         else:
             parts.append(item.status)
         mode = self.pairing.currentData() or "ordem"
@@ -1160,6 +1467,7 @@ class Main(QMainWindow):
         if li is None:
             return
         li.setText(self._reel_text(item))
+        li.setToolTip(item.notas)
         if not item.thumb.isNull():
             li.setIcon(item.thumb)
         if item.status.startswith("erro"):
@@ -1233,6 +1541,12 @@ class Main(QMainWindow):
         finally:
             self.loading_ui = False
 
+        if item.ready and item.job.info is None:
+            try:
+                item.job.info = core.probe(item.job.reel)
+                self.refresh_reel_row(item)
+            except Exception:
+                pass
         if item.ready:
             self.seek(max(0.05, min(item.job.cut * 0.4, (item.job.info.duration if item.job.info else 2.0) - 0.05)))
 
@@ -1282,6 +1596,7 @@ class Main(QMainWindow):
         if self.cur is None or self.loading_ui:
             return
         self.cur.job.cut = round(val, 2)
+        self._mark_dirty()
         self.refresh_reel_row(self.cur)
         self.schedule_preview()
 
@@ -1318,6 +1633,7 @@ class Main(QMainWindow):
         t.pos_y = self.text_y.value()
         t.style = self.style_combo.currentData() or "outline"
         t.boxes = list(self.view_orig.boxes)
+        self._mark_dirty()
         self.view_orig.update()
         self.schedule_preview()
 
@@ -1331,6 +1647,7 @@ class Main(QMainWindow):
         after_imgs = [b for b in self.cur.job.text.boxes if core.is_fix_box(b)]
         if before_imgs != after_imgs and self.cur.job.text.mode == "copy":
             self._reread_quiet()
+        self._mark_dirty()
         self.refresh_reel_row(self.cur)
         self.schedule_preview()
 
@@ -1388,6 +1705,7 @@ class Main(QMainWindow):
             return
         _read_phrase_into(self.cur.job.text, frame, force=True)
         self._show_phrase(self.cur.job.text)
+        self._mark_dirty()
         if not self.cur.job.text.phrase.strip():
             self.status.setText("Não consegui ler a frase — digite ela na caixa de texto.")
         self.schedule_preview()
@@ -1416,6 +1734,7 @@ class Main(QMainWindow):
             return
         self.cur.job.text.key_color = rgb
         self.key_btn.setStyleSheet(color_button_style(rgb))
+        self._mark_dirty()
         self.schedule_preview()
 
     def pick_key_color(self) -> None:
@@ -1433,6 +1752,7 @@ class Main(QMainWindow):
             rgb = (c.red(), c.green(), c.blue())
             self.cur.job.text.color = rgb
             self.text_color_btn.setStyleSheet(color_button_style(rgb))
+            self._mark_dirty()
             self.schedule_preview()
 
     def use_photo_on_current(self, _item=None) -> None:
@@ -1442,6 +1762,7 @@ class Main(QMainWindow):
         if 0 <= row < len(self.photos):
             self.cur.job.photo = self.photos[row]
             self.cur.manual_photo = True
+            self._mark_dirty()
             self.refresh_reel_row(self.cur)
             self._update_photo_panel()
             self.schedule_preview()
@@ -1458,6 +1779,7 @@ class Main(QMainWindow):
                 self.add_photos([path])
             self.cur.job.photo = path
             self.cur.manual_photo = True
+            self._mark_dirty()
             self.refresh_reel_row(self.cur)
             self._update_photo_panel()
             self.schedule_preview()
@@ -1466,6 +1788,7 @@ class Main(QMainWindow):
         if self.cur is None:
             return
         self.cur.manual_photo = False
+        self._mark_dirty()
         self.assign_photos()
         self._update_photo_panel()
         self.schedule_preview()
@@ -1670,6 +1993,11 @@ def main() -> int:
     app.setStyleSheet(STYLESHEET)
     win = Main()
     win.show()
+    for arg in sys.argv[1:]:
+        p = Path(arg)
+        if p.suffix.lower() == projeto.EXTENSAO and p.is_file():
+            QTimer.singleShot(0, lambda path=p: win.import_project(path))
+            break
     return app.exec()
 
 
