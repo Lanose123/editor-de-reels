@@ -521,7 +521,7 @@ class Main(QMainWindow):
         color_row.addWidget(btn_dropper)
         cb_lay.addLayout(color_row)
 
-        self.tol = SliderRow("Tolerância da cor", 10, 120, 55, step=1)
+        self.tol = SliderRow("Tolerância da cor", 10, 120, 60, step=1)
         self.tol.s.valueChanged.connect(self.on_setting)
         cb_lay.addWidget(self.tol)
 
@@ -747,7 +747,7 @@ class Main(QMainWindow):
         info = core.probe(item.job.reel)
         item.job.info = info
         item.job.cut = core.detect_cut(item.job.reel, info)
-        frame = core.read_frame(item.job.reel, max(0.1, item.job.cut * 0.4))
+        frame = core.read_frame(item.job.reel, max(0.1, item.job.cut * 0.75))
         if frame is not None:
             item.job.text.boxes = core.auto_text_boxes(frame)
             item.thumb = thumb_icon(frame)

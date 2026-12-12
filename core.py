@@ -143,44 +143,36 @@ def _ffmpeg_frames(
         proc.wait()
 
 
-def detect_cut(path: str | Path, info: VideoInfo | None = None, sample_fps: float = 20.0) -> float:
-    """Detecta o instante (s) em que a foto estática inicial termina e começa o vídeo."""
+def detect_cut(path: str | Path, info: VideoInfo | None = None, search: float = 20.0) -> float:
+    """Momento (s) em que a foto do começo acaba e entra o vídeo.
+
+    Igual ao original: a foto é parada, então compara cada quadro com um quadro de
+    referência da própria foto (o 4º quadro, já depois de qualquer fade-in do texto) e
+    conta a FRAÇÃO de pixels que mudaram de verdade (> 28 níveis). Ruído de compressão
+    e reels totalmente estáticos não disparam; quando entra o vídeo quase a imagem
+    inteira muda (> 45%). Em transição suave (fade) volta até o começo dela.
+    """
     info = info or probe(path)
-    max_t = min(max(info.duration * 0.80, 1.5), 10.0)
-    sw, sh = 160, max(90, int(round(160 * info.height / max(1, info.width))))
-    if sh % 2:
-        sh += 1
-    vf = f"fps={sample_fps},scale={sw}:{sh},format=gray"
-    frames = list(_ffmpeg_frames(path, sw, sh, vf, extra_args=["-t", f"{max_t:.2f}"], pix_fmt="gray"))
+    fps = 30.0
+    w, h = 72, 128
+    limit = min(search, info.duration or search)
+    vf = f"fps={fps},scale={w}:{h},format=gray"
+    frames = list(_ffmpeg_frames(path, w, h, vf, extra_args=["-t", str(limit)], pix_fmt="gray"))
     if len(frames) < 4:
-        return round(min(2.0, info.duration * 0.3), 2)
+        return round(min(3.0, info.duration / 2), 2)
 
-    f0 = frames[0].astype(np.int16)
-    step_diffs = [
-        float(np.mean(np.abs(frames[i].astype(np.int16) - frames[i - 1].astype(np.int16))))
-        for i in range(1, len(frames))
-    ]
-    ref_diffs = [
-        float(np.mean(np.abs(frames[i].astype(np.int16) - f0)))
-        for i in range(1, len(frames))
-    ]
-    baseline = float(np.median(step_diffs[: min(8, len(step_diffs))]))
-    step_thresh = max(baseline * 4.0 + 2.0, 3.5)
-    ref_thresh = max(baseline * 5.0 + 3.0, 5.0)
+    ref = frames[min(3, len(frames) - 1)].astype(np.int16)
+    diffs = [float(np.mean(np.abs(f.astype(np.int16) - ref) > 28)) for f in frames]
+    hit = next((i for i, d in enumerate(diffs) if i > 6 and d > 0.45), None)
+    if hit is None:
+        # Nada mudou de verdade: o Reels é todo parado (ou o corte é muito sutil).
+        return round(min(3.0, info.duration / 2), 2)
 
-    cut_idx: int | None = None
-    for i in range(len(step_diffs)):
-        # Hard cut: strong step jump; or gradual fade/motion: sustained drift from frame 0
-        if step_diffs[i] > step_thresh:
-            cut_idx = i + 1
-            break
-        if ref_diffs[i] > ref_thresh and (i + 1 < len(ref_diffs) and ref_diffs[i + 1] > ref_thresh):
-            cut_idx = i + 1
-            break
-
-    if cut_idx is None:
-        return round(min(2.0, info.duration * 0.3), 2)
-    return round(max(0.2, cut_idx / sample_fps), 2)
+    base = float(np.median(diffs[3 : max(4, hit - 3)])) if hit > 8 else 0.0
+    i = hit
+    while i > 4 and diffs[i - 1] > base + 0.03:
+        i -= 1
+    return round(i / fps, 3)
 
 
 def load_photo(path: str | Path) -> np.ndarray:
@@ -236,7 +228,7 @@ def fit_photo(
 class TextSettings:
     mode: str = "copy"  # 'copy', 'write', 'none'
     key_color: tuple[int, int, int] = (255, 255, 255)
-    tolerance: int = 55
+    tolerance: int = 60
     outline: str = "auto"  # 'auto', 'on', 'off'
     boxed: bool = False
     boxes: list[tuple[int, int, int, int]] = field(default_factory=list)
@@ -248,91 +240,140 @@ class TextSettings:
 
 
 def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
-    """Detecta caixas prováveis de legendas filtrando por traços de letras brancas (evita roupas/estampas)."""
-    h, w = frame_bgr.shape[:2]
+    """Acha TODAS as frases: letras claras com borda escura (contorno/sombra), alinhadas em linhas.
+
+    Mesma lógica do programa original:
+    1) candidatos: manchas claras e pouco coloridas do tamanho de letra (tamanho relativo
+       à altura do vídeo, sem limites fixos em pixels);
+    2) só fica o que tem "cara de letra": a borda em volta é bem mais escura que o miolo
+       (contorno/sombra) — roupa branca, parede ou tela de celular não passam;
+    3) letras viram linhas (vizinhas na horizontal e com altura parecida) e linhas viram blocos;
+    4) devolve os blocos com pelo menos 2 letras (frases curtas como "Eu:"), sem limite.
+    Retorna caixas (x0, y0, x1, y1).
+    """
+    H, W = frame_bgr.shape[:2]
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
-    bright = ((gray >= 220) & (hsv[:, :, 1] <= 38)).astype(np.uint8)
-    dark = (gray <= 85).astype(np.uint8)
-    dark_near = cv2.dilate(dark, np.ones((5, 5), np.uint8), iterations=1)
-    raw_mask = (bright & dark_near).astype(np.uint8)
+    mn = frame_bgr.min(axis=2).astype(np.int16)
+    mx = frame_bgr.max(axis=2).astype(np.int16)
+    light = ((mn > 195) & ((mx - mn) < 60)).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(light, connectivity=8)
 
-    # Filter individual glyph components BEFORE horizontal merging so large white objects
-    # (sleeves, walls, clothes) are discarded instead of merged into text lines.
-    num_g, labels_g, stats_g, _ = cv2.connectedComponentsWithStats(raw_mask)
-    glyph_mask = np.zeros_like(raw_mask)
-    min_area = max(5, (w * h) // 160000)
-    max_gh = max(14, int(h * 0.075))
-    max_gw = max(20, int(w * 0.16))
-    max_g_area = int(w * h * 0.012)
-    for i in range(1, num_g):
-        _, _, gw, gh, garea = stats_g[i]
-        if garea < min_area or garea > max_g_area:
+    max_h, min_h = H * 0.075, max(7, H // 160)
+    ring_k = np.ones((5, 5), np.uint8)
+    letters: list[tuple[int, int, int, int, int, int]] = []
+    for i in range(1, n):
+        x, y, w, h, a = (int(v) for v in stats[i])
+        if a < 15 or h < min_h or h > max_h or w > W * 0.25 or w > h * 4.5:
             continue
-        if gh > max_gh or gw > max_gw:
+        fill = a / float(w * h)
+        if fill > 0.85 and a > 300:  # retângulo cheio (tela, papel), não letra
             continue
-        glyph_mask[labels_g == i] = 1
+        x0, y0, x1, y1 = max(0, x - 3), max(0, y - 3), min(W, x + w + 3), min(H, y + h + 3)
+        m = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
+        ring = cv2.dilate(m, ring_k) & (1 - m)
+        if ring.sum() == 0:
+            continue
+        g = gray[y0:y1, x0:x1]
+        core_lum = float(g[m > 0].mean())
+        ring_lum = float(g[ring > 0].mean())
+        dark_ratio = float((g[ring > 0] < 110).mean())
+        if dark_ratio < 0.3 and core_lum - ring_lum < 70:
+            continue  # borda não é escura: roupa, parede, reflexo
+        letters.append((x, y, w, h, a, i))
 
-    # Merge glyphs horizontally into lines
-    kx = max(14, w // 32)
-    ky = max(3, h // 220)
-    merged = cv2.dilate(glyph_mask, np.ones((ky, kx), np.uint8), iterations=1)
-
-    num, _, stats, _ = cv2.connectedComponentsWithStats(merged)
-    candidates: list[dict[str, float]] = []
-    for i in range(1, num):
-        x, y, bw, bh, area = stats[i]
-        if bw < w * 0.09 or bh < h * 0.012 or bh > h * 0.35:
-            continue
-        if y < h * 0.05 or (y + bh) > h * 0.93:
-            continue
-        if area < 60:
-            continue
-        # Require enough actual glyph pixels inside the merged line box (rejects stray edges)
-        glyph_px = int(np.sum(glyph_mask[y : y + bh, x : x + bw]))
-        if glyph_px < max(25, int(bw * bh * 0.04)):
-            continue
-        candidates.append({
-            "x0": float(x),
-            "y0": float(y),
-            "x1": float(x + bw),
-            "y1": float(y + bh),
-            "cy": y + bh / 2.0,
-        })
-
-    if not candidates:
+    if len(letters) < 2:
         return []
 
-    candidates.sort(key=lambda c: c["cy"])
-    groups: list[list[dict[str, float]]] = []
-    for c in candidates:
-        if not groups or abs(c["cy"] - groups[-1][-1]["cy"]) > h * 0.065:
-            groups.append([c])
+    letters.sort(key=lambda t: (t[1] + t[3] / 2, t[0]))
+    lines: list[dict] = []
+    for L in letters:
+        cx, cy = L[0] + L[2] / 2, L[1] + L[3] / 2
+        best = None
+        for ln in lines:
+            hmed = float(np.median([t[3] for t in ln["l"]]))
+            if (
+                abs(cy - ln["cy"]) < hmed * 0.6
+                and 0.45 < L[3] / hmed < 2.2
+                and L[0] < ln["x1"] + hmed * 2.2
+                and L[0] + L[2] > ln["x0"] - hmed * 2.2
+            ):
+                best = ln
+                break
+        if best is None:
+            lines.append({"l": [L], "cy": cy, "x0": L[0], "x1": L[0] + L[2]})
         else:
-            groups[-1].append(c)
+            best["l"].append(L)
+            best["cy"] = float(np.mean([t[1] + t[3] / 2 for t in best["l"]]))
+            best["x0"] = min(best["x0"], L[0])
+            best["x1"] = max(best["x1"], L[0] + L[2])
 
-    pad_x = max(22, w // 26)
-    pad_y = max(12, h // 85)
-    boxes: list[tuple[int, int, int, int]] = []
-    for g in groups:
-        x0 = max(0, int(min(c["x0"] for c in g)) - pad_x)
-        y0 = max(0, int(min(c["y0"] for c in g)) - pad_y)
-        x1 = min(w, int(max(c["x1"] for c in g)) + pad_x)
-        y1 = min(h, int(max(c["y1"] for c in g)) + pad_y)
-        boxes.append((x0, y0, x1, y1))
-    return boxes
+    good: list[list[float]] = []
+    for ln in lines:
+        if len(ln["l"]) < 2:
+            continue
+        hs = [t[3] for t in ln["l"]]
+        y0 = min(t[1] for t in ln["l"])
+        y1 = max(t[1] + t[3] for t in ln["l"])
+        if len(ln["l"]) >= 3 and (ln["x1"] - ln["x0"]) < (y1 - y0) * 1.4:
+            continue  # pilha vertical de manchas, não é uma linha de texto
+        if len(ln["l"]) == 2 and any(t[2] > t[3] * 1.3 for t in ln["l"]):
+            continue  # só 2 manchas compridas (listras, reflexos): não é palavra
+        good.append([ln["x0"], y0, ln["x1"], y1, float(np.median(hs)), len(ln["l"])])
+    if not good:
+        return []
+
+    good.sort(key=lambda g: g[1])
+    blocks: list[list[float]] = []
+    for g in good:
+        for b in blocks:
+            gap = g[1] - b[3]
+            overlap = min(b[2], g[2]) - max(b[0], g[0])
+            if gap < max(b[4], g[4]) * 1.6 and overlap > -max(b[4], g[4]) * 2:
+                b[0], b[1], b[2], b[3] = min(b[0], g[0]), min(b[1], g[1]), max(b[2], g[2]), max(b[3], g[3])
+                b[4] = max(b[4], g[4])
+                b[5] += g[5]
+                break
+        else:
+            blocks.append(list(g))
+
+    out: list[tuple[int, int, int, int]] = []
+    for x0, y0, x1, y1, hmed, cnt in blocks:
+        if cnt < 2 or (x1 - x0) < W * 0.04:  # "Eu:" já é uma frase
+            continue
+        px, py = int(max(14, hmed * 1.8)), int(max(8, hmed * 0.55))
+        out.append((
+            max(0, int(x0) - px),
+            max(0, int(y0) - py),
+            min(W, int(x1) + px),
+            min(H, int(y1) + py),
+        ))
+    # Junta caixas que se sobrepõem (evita copiar a mesma frase duas vezes).
+    merged = True
+    while merged:
+        merged = False
+        for a in range(len(out)):
+            for b in range(a + 1, len(out)):
+                A, B = out[a], out[b]
+                if A[0] < B[2] and B[0] < A[2] and A[1] < B[3] and B[1] < A[3]:
+                    out[a] = (min(A[0], B[0]), min(A[1], B[1]), max(A[2], B[2]), max(A[3], B[3]))
+                    out.pop(b)
+                    merged = True
+                    break
+            if merged:
+                break
+    return out
 
 
 def _color_core(roi_bgr: np.ndarray, key_rgb: tuple[int, int, int], tolerance: int) -> np.ndarray:
-    key_bgr = np.array([key_rgb[2], key_rgb[1], key_rgb[0]], dtype=np.int16)
-    diff = np.abs(roi_bgr.astype(np.int16) - key_bgr)
-    dist = np.max(diff, axis=2)
-    return (dist <= max(5, tolerance)).astype(np.uint8)
+    key = np.array(key_rgb[::-1], dtype=np.int16)
+    d = np.abs(roi_bgr.astype(np.int16) - key).max(axis=2)
+    return (d <= tolerance).astype(np.uint8)
 
 
 def outline_is_dark(frame_bgr: np.ndarray, boxes: list[tuple[int, int, int, int]], key_rgb: tuple[int, int, int], tolerance: int) -> bool:
-    """Decide automaticamente se o texto tem contorno/sombra escura ao redor."""
+    """Decide sozinho se as letras têm contorno/sombra escura em volta (somando todas as caixas)."""
     h, w = frame_bgr.shape[:2]
+    dark = total = 0
     for box in boxes:
         clipped = _clip_box(box, w, h)
         if clipped is None:
@@ -340,13 +381,11 @@ def outline_is_dark(frame_bgr: np.ndarray, boxes: list[tuple[int, int, int, int]
         x0, y0, x1, y1 = clipped
         roi = frame_bgr[y0:y1, x0:x1]
         core = _color_core(roi, key_rgb, tolerance)
-        if np.sum(core) < 10:
-            continue
-        ring = cv2.dilate(core, np.ones((5, 5), np.uint8), iterations=1) - core
-        ring_pixels = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)[ring > 0]
-        if ring_pixels.size > 0 and float(np.mean(ring_pixels)) < 90.0:
-            return True
-    return False
+        ring = cv2.dilate(core, np.ones((5, 5), np.uint8)) & (1 - core)
+        lum = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        dark += int(((lum < 70) & (ring > 0)).sum())
+        total += int(ring.sum())
+    return total > 0 and dark / total > 0.55
 
 
 def _clip_box(box: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int, int, int] | None:
@@ -358,60 +397,164 @@ def _clip_box(box: tuple[int, int, int, int], w: int, h: int) -> tuple[int, int,
     return (x0, y0, x1, y1)
 
 
+def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray) -> np.ndarray:
+    """Emojis coloridos na mesma linha das letras (o original simplesmente os perdia).
+
+    Só aceita manchas coloridas compactas, do tamanho das letras vizinhas, que não
+    encostam na borda da caixa e ficam na faixa vertical de uma linha de texto —
+    assim estampa de roupa, pele e fundo não entram.
+    """
+    rh, rw = roi_bgr.shape[:2]
+    out = np.zeros((rh, rw), np.uint8)
+    n, _, st, _ = cv2.connectedComponentsWithStats(letters, connectivity=8)
+    if n < 3:
+        return out
+    hs = st[1:, cv2.CC_STAT_HEIGHT]
+    big = hs[st[1:, cv2.CC_STAT_AREA] >= 20]
+    lh = float(np.percentile(big, 75)) if len(big) else 0.0
+    if lh < 6:
+        return out
+    rows = letters.any(axis=1)
+    hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+    colorful = ((hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 70)).astype(np.uint8)
+    colorful = cv2.morphologyEx(colorful, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    ne, lab, se, _ = cv2.connectedComponentsWithStats(colorful, connectivity=8)
+    lx = st[1:, cv2.CC_STAT_LEFT]
+    lxr = lx + st[1:, cv2.CC_STAT_WIDTH]
+    ly = st[1:, cv2.CC_STAT_TOP] + hs / 2.0
+    for i in range(1, ne):
+        x, y, w, h, a = (int(v) for v in se[i])
+        if x <= 1 or y <= 1 or x + w >= rw - 1 or y + h >= rh - 1:
+            continue
+        if not (0.7 * lh <= h <= 2.0 * lh and 0.5 * lh <= w <= 2.4 * lh):
+            continue
+        if a < 0.45 * w * h:
+            continue
+        cy = y + h / 2.0
+        if not rows[min(rh - 1, int(cy))]:
+            continue
+        # precisa ter uma letra na mesma linha logo ao lado (até ~1,5 letra de distância)
+        same = np.abs(ly - cy) < lh * 0.7
+        near = (lxr > x - 1.5 * lh) & (lx < x + w + 1.5 * lh)
+        if not np.any(same & near):
+            continue
+        out[lab == i] = 1
+    if out.any():
+        filled = out.copy()
+        cnts, _ = cv2.findContours(out, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(filled, cnts, -1, 1, -1)
+        out = cv2.dilate(filled, np.ones((3, 3), np.uint8))
+    return out
+
+
 def _box_alpha(
     roi_bgr: np.ndarray,
     key_rgb: tuple[int, int, int],
     tolerance: int,
     with_outline: bool,
     boxed: bool,
+    frame_size: tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Calcula máscara alpha (0..1) e foreground limpo das letras dentro de uma caixa."""
+    """Máscara 0..1 das letras dentro de uma área do quadro original (lógica do original).
+
+    - letras = pixels da cor das letras (sem filtro top-hat e sem limites fixos em
+      pixels, que quebravam letras grossas como "j", "h", "d");
+    - descarta manchas que encostam na borda da caixa (roupa/fundo cortados), muito
+      altas ou grandes demais, e sujeira pequena;
+    - o contorno só entra onde ele É escuro no quadro original (antes pintava de preto
+      um anel em volta de tudo, inclusive da roupa);
+    - emojis coloridos ao lado das letras são preservados.
+    """
     if boxed:
         return np.ones(roi_bgr.shape[:2], dtype=np.float32), roi_bgr
 
-    gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
-    k_stroke = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
-    tophat = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, k_stroke)
     core = _color_core(roi_bgr, key_rgb, tolerance)
-    core = (core & (tophat >= 28).astype(np.uint8)).astype(np.uint8)
     core = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
-
-    num, labels, stats, _ = cv2.connectedComponentsWithStats(core)
-    keep = np.zeros_like(core)
-    rh, rw = roi_bgr.shape[:2]
-    max_glyph_h = min(56, max(28, int(rh * 0.28)))
-    max_glyph_w = min(68, max(32, int(rw * 0.22)))
-    max_glyph_area = min(1400, max(500, int(rw * rh * 0.035)))
-    for i in range(1, num):
-        gx, gy, gw, gh, garea = stats[i]
-        if garea < 4 or garea > max_glyph_area or gh > max_glyph_h or gw > max_glyph_w:
+    rh, rw = core.shape
+    n, lab, st, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+    # Sujeira mínima medida pelo tamanho das letras (no original era 12% da altura da
+    # caixa, o que apagava acentos e pingos em caixas com várias linhas).
+    big = st[1:, cv2.CC_STAT_HEIGHT][st[1:, cv2.CC_STAT_AREA] >= 20]
+    lh = float(np.percentile(big, 75)) if len(big) else 0.0
+    min_area = max(8.0, 0.02 * lh * lh)
+    bad = [
+        i for i in range(1, n)
+        if st[i, 0] == 0 or st[i, 1] == 0
+        or st[i, 0] + st[i, 2] >= rw or st[i, 1] + st[i, 3] >= rh
+        or st[i, 3] > max(40, rh * 0.8)
+        or st[i, 4] > rw * rh * 0.12
+        or st[i, 4] < min_area
+        or (lh > 0 and st[i, 3] > lh * 2.2)
+        or (lh > 0 and st[i, 2] > lh * 2.5)  # mancha larga demais para uma letra
+    ]
+    # Igual ao detector: só é letra o que tem borda escura (contorno/sombra) em volta.
+    # Pedaços de roupa branca, parede ou reflexo dentro da caixa não passam.
+    gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+    ring_k = np.ones((5, 5), np.uint8)
+    bad_set = set(bad)
+    feats: dict[int, tuple[float, float]] = {}
+    for i in range(1, n):
+        if i in bad_set:
             continue
-        touches_edge = gx <= 1 or gy <= 1 or (gx + gw) >= (rw - 1) or (gy + gh) >= (rh - 1)
-        if touches_edge and garea > 150:
+        x, y, w, h = (int(v) for v in st[i, :4])
+        x0, y0, x1, y1 = max(0, x - 3), max(0, y - 3), min(rw, x + w + 3), min(rh, y + h + 3)
+        m_i = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
+        ring = cv2.dilate(m_i, ring_k) & (1 - m_i) & (1 - core[y0:y1, x0:x1])
+        if ring.sum() == 0:
             continue
-        keep[labels == i] = 1
+        g = gray[y0:y1, x0:x1]
+        dark_ratio = float((g[ring > 0] < 110).mean())
+        contrast = float(g[m_i > 0].mean()) - float(g[ring > 0].mean())
+        if dark_ratio < 0.3 and contrast < 70:
+            bad.append(i)
+        else:
+            feats[i] = (dark_ratio, contrast)
+    # As letras de uma mesma frase têm contorno parecido. Manchas com borda bem menos
+    # escura que a da frase (pedaço de manga encostado no cabelo, etc.) saem.
+    if len(feats) >= 4:
+        med_dark = float(np.median([f[0] for f in feats.values()]))
+        med_con = float(np.median([f[1] for f in feats.values()]))
+        for i, (dr, con) in feats.items():
+            if dr < med_dark * 0.6 and con < med_con * 0.6:
+                bad.append(i)
+    # Letras "de verdade" (altura de letra) definem as faixas das linhas da frase.
+    # Qualquer mancha fora dessas faixas (estampa acima/abaixo do texto) sai, e manchas
+    # muito maiores que uma letra típica (pedaço de manga, gola) também.
+    bad_set = set(bad)
+    real = [i for i in feats if i not in bad_set and lh > 0 and 0.6 * lh <= st[i, 3] <= 1.4 * lh]
+    if len(real) >= 3:
+        med_area = float(np.median([st[i, 4] for i in real]))
+        band = np.zeros(rh, bool)
+        for i in real:
+            band[st[i, 1] : st[i, 1] + st[i, 3]] = True
+        pad = max(2, int(round(lh * 0.15)))
+        band = cv2.dilate(band.astype(np.uint8)[:, None], np.ones((2 * pad + 1, 1), np.uint8))[:, 0] > 0
+        for i in feats:
+            if i in bad_set:
+                continue
+            y, h, a = int(st[i, 1]), int(st[i, 3]), float(st[i, 4])
+            if not band[y : y + h].any() or a > med_area * 3.5:
+                bad.append(i)
+    if bad:
+        core[np.isin(lab, bad)] = 0
 
-    # Preserve compact high-saturation emojis (excluding skin/muted clothing tones)
-    hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
-    sat_mask = ((hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 75)).astype(np.uint8)
-    num_e, labels_e, stats_e, _ = cv2.connectedComponentsWithStats(sat_mask)
-    max_emoji_dim = max(24, min(56, int(rh * 0.30)))
-    for i in range(1, num_e):
-        _, _, ew, eh, earea = stats_e[i]
-        if 16 <= earea <= max_emoji_dim * max_emoji_dim and ew <= max_emoji_dim and eh <= max_emoji_dim:
-            keep[labels_e == i] = 1
+    m = core.copy()
+    if with_outline:
+        W, H = frame_size if frame_size else (rw, rh)
+        k = max(3, round(min(W, H) / 270)) * 2 + 1
+        ring = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) & (1 - core)
+        lum = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+        m = m | (ring & (lum < 95).astype(np.uint8))
 
-    if not with_outline:
-        alpha = cv2.GaussianBlur(keep.astype(np.float32), (3, 3), 0)
-        return alpha, roi_bgr
+    m = m | _emoji_mask(roi_bgr, core)
 
-    dil = cv2.dilate(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
-    ring = (dil > 0) & (keep == 0)
-    alpha = np.clip(keep.astype(np.float32) + ring.astype(np.float32) * 0.85, 0.0, 1.0)
-    alpha = cv2.GaussianBlur(alpha, (3, 3), 0)
-    fg = roi_bgr.copy()
-    fg[ring] = (0, 0, 0)
-    return alpha, fg
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    small = np.where(stats[:, cv2.CC_STAT_AREA] < 8)[0]
+    small = small[small > 0]
+    if len(small):
+        m[np.isin(lab, small)] = 0
+    m = cv2.dilate(m, np.ones((3, 3), np.uint8)).astype(np.float32)
+    return cv2.GaussianBlur(m, (3, 3), 0), roi_bgr
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -490,7 +633,7 @@ def compose(
                 continue
             x0, y0, x1, y1 = clipped
             roi = orig_frame_bgr[y0:y1, x0:x1]
-            alpha_2d, fg = _box_alpha(roi, settings.key_color, settings.tolerance, with_outline, settings.boxed)
+            alpha_2d, fg = _box_alpha(roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h))
             alpha = alpha_2d[:, :, None]
             out[y0:y1, x0:x1] = (
                 fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
@@ -504,14 +647,17 @@ class ComposeCache:
     """Reaproveita a máscara da frase enquanto a área da frase não muda."""
 
     def __init__(self) -> None:
-        self.boxes: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self.boxes: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # idx -> (roi, alpha)
         self.last_out: np.ndarray | None = None
 
     @staticmethod
     def _same(a: np.ndarray, b: np.ndarray) -> bool:
         if a.shape != b.shape:
             return False
-        return int(np.max(cv2.absdiff(a, b))) <= 4
+        # Igual ao original: ruído de compressão não conta; só recalcula a máscara
+        # quando uma parte visível da área muda (> 28 níveis em mais de 1/2000 dos pixels).
+        diff = cv2.absdiff(a, b).max(axis=2)
+        return int((diff > 28).sum()) <= max(4, (a.shape[0] * a.shape[1]) // 2000)
 
     def compose(
         self,
@@ -531,12 +677,15 @@ class ComposeCache:
                 x0, y0, x1, y1 = clipped
                 roi = orig_frame_bgr[y0:y1, x0:x1]
                 cached = self.boxes.get(idx)
+                fg = roi
                 if cached is not None and self._same(cached[0], roi):
-                    alpha, fg = cached[1], cached[2]
+                    alpha = cached[1]
                 else:
-                    alpha_2d, fg = _box_alpha(roi, settings.key_color, settings.tolerance, with_outline, settings.boxed)
+                    alpha_2d, _ = _box_alpha(
+                        roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h)
+                    )
                     alpha = alpha_2d[:, :, None]
-                    self.boxes[idx] = (roi.copy(), alpha, fg)
+                    self.boxes[idx] = (roi.copy(), alpha)
                 out[y0:y1, x0:x1] = (
                     fg.astype(np.float32) * alpha + out[y0:y1, x0:x1].astype(np.float32) * (1.0 - alpha)
                 ).astype(np.uint8)
