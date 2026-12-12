@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import random
 import shutil
 import subprocess
@@ -262,30 +263,46 @@ def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
     mn = frame_bgr.min(axis=2).astype(np.int16)
     mx = frame_bgr.max(axis=2).astype(np.int16)
     light = ((mn > 195) & ((mx - mn) < 60)).astype(np.uint8)
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(light, connectivity=8)
-
     max_h, min_h = H * 0.075, max(7, H // 160)
     ring_k = np.ones((5, 5), np.uint8)
-    letters: list[tuple[int, int, int, int, int, int]] = []
-    for i in range(1, n):
-        x, y, w, h, a = (int(v) for v in stats[i])
-        if a < 15 or h < min_h or h > max_h or w > W * 0.25 or w > h * 4.5:
-            continue
-        fill = a / float(w * h)
-        if fill > 0.85 and a > 300:  # retângulo cheio (tela, papel), não letra
-            continue
-        x0, y0, x1, y1 = max(0, x - 3), max(0, y - 3), min(W, x + w + 3), min(H, y + h + 3)
-        m = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
-        ring = cv2.dilate(m, ring_k) & (1 - m)
-        if ring.sum() == 0:
-            continue
-        g = gray[y0:y1, x0:x1]
-        core_lum = float(g[m > 0].mean())
-        ring_lum = float(g[ring > 0].mean())
-        dark_ratio = float((g[ring > 0] < 110).mean())
-        if dark_ratio < 0.3 and core_lum - ring_lum < 70:
-            continue  # borda não é escura: roupa, parede, reflexo
-        letters.append((x, y, w, h, a, i))
+
+    def candidates(mask: np.ndarray):
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        found: list[tuple[int, int, int, int, int, int]] = []
+        for i in range(1, n):
+            x, y, w, h, a = (int(v) for v in stats[i])
+            if a < 15 or h < min_h or h > max_h or w > W * 0.25 or w > h * 4.5:
+                continue
+            fill = a / float(w * h)
+            if fill > 0.85 and a > 300:  # retângulo cheio (tela, papel), não letra
+                continue
+            x0, y0, x1, y1 = max(0, x - 3), max(0, y - 3), min(W, x + w + 3), min(H, y + h + 3)
+            m = (lab[y0:y1, x0:x1] == i).astype(np.uint8)
+            ring = cv2.dilate(m, ring_k) & (1 - m)
+            if ring.sum() == 0:
+                continue
+            g = gray[y0:y1, x0:x1]
+            core_lum = float(g[m > 0].mean())
+            ring_lum = float(g[ring > 0].mean())
+            dark_ratio = float((g[ring > 0] < 110).mean())
+            if dark_ratio < 0.3 and core_lum - ring_lum < 70:
+                continue  # borda não é escura: roupa, parede, reflexo
+            found.append((x, y, w, h, a, i))
+        return found, lab
+
+    letters, lab0 = candidates(light)
+    # 2ª passada: letras encostadas em fundo claro (roupa branca, parede) se soltam
+    # quando as áreas bem mais largas que o traço saem da máscara.
+    half = _stroke_half(light, lab0, [t[5] for t in letters]) if len(letters) >= 3 else 0.0
+    if half <= 0:
+        half = max(2.5, H * 0.0035)
+    extra, _ = candidates(_strip_wide(light, half * 1.5 + 1))
+    for L in extra:
+        if not any(
+            L[0] < t[0] + t[2] and t[0] < L[0] + L[2] and L[1] < t[1] + t[3] and t[1] < L[1] + L[3]
+            for t in letters
+        ):
+            letters.append(L)
 
     if len(letters) < 2:
         return []
@@ -368,6 +385,55 @@ def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
             if merged:
                 break
     return out
+
+
+def _strip_wide(mask: np.ndarray, half: float) -> np.ndarray:
+    """Tira da máscara as áreas claras bem mais largas que o traço de uma letra.
+
+    Roupa branca, parede ou céu encostados nas letras viravam uma mancha só com elas
+    (e a letra inteira era descartada). Tudo que fica a mais de ~1,5 traço da borda é
+    "fundo"; esse fundo é removido e as letras encostadas nele se soltam.
+    """
+    if half <= 0 or not mask.any():
+        return mask
+    dt = cv2.distanceTransform(mask, cv2.DIST_L2, 3)
+    seeds = (dt > half).astype(np.uint8)
+    if not seeds.any():
+        return mask
+    r = int(np.ceil(half)) + 1
+    wide = cv2.dilate(seeds, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
+    return mask & (1 - wide)
+
+
+def _open2(mask: np.ndarray) -> np.ndarray:
+    """Abertura 2x2 sem deslocar a máscara (o morphologyEx do OpenCV com kernel par
+    empurra tudo 1 px e acabava pegando o contorno de um dos lados das letras)."""
+    k = np.ones((2, 2), np.uint8)
+    return cv2.dilate(cv2.erode(mask, k, anchor=(0, 0)), k, anchor=(1, 1))
+
+
+def _otsu(vals: np.ndarray) -> float:
+    hist = np.bincount(vals.astype(np.int64).ravel(), minlength=256).astype(np.float64)
+    tot = hist.sum()
+    if tot == 0:
+        return 0.0
+    w0 = np.cumsum(hist)
+    m = np.cumsum(hist * np.arange(256))
+    w1 = tot - w0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        between = (m[-1] * w0 / tot - m) ** 2 / (w0 * w1)
+    between[~np.isfinite(between)] = 0
+    return float(np.argmax(between))
+
+
+def _stroke_half(mask: np.ndarray, labels: np.ndarray, ids) -> float:
+    """Meia-largura típica do traço das letras (máximo da distância à borda, mediana)."""
+    ids = list(ids)
+    if not ids:
+        return 0.0
+    dt = cv2.distanceTransform(mask, cv2.DIST_L2, 3)
+    vals = [float(dt[labels == i].max()) for i in ids[:60]]
+    return float(np.median(vals)) if vals else 0.0
 
 
 def _color_core(roi_bgr: np.ndarray, key_rgb: tuple[int, int, int], tolerance: int) -> np.ndarray:
@@ -545,15 +611,29 @@ def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray, rects: list | None = N
     hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
     colorful = ((hsv[:, :, 1] >= 90) & (hsv[:, :, 2] >= 70)).astype(np.uint8)
     colorful = cv2.morphologyEx(colorful, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    ne, lab, se, _ = cv2.connectedComponentsWithStats(colorful, connectivity=8)
     lx = st[1:, cv2.CC_STAT_LEFT]
     lxr = lx + st[1:, cv2.CC_STAT_WIDTH]
     ly = st[1:, cv2.CC_STAT_TOP] + hs / 2.0
-    for i in range(1, ne):
-        x, y, w, h, a = (int(v) for v in se[i])
+    # 1º as manchas coloridas inteiras; depois separadas por tom (um emoji verde encostado
+    # numa listra amarela da roupa virava uma mancha só, grande demais).
+    layers = [colorful]
+    hue = hsv[:, :, 0].astype(np.int16)
+    for h0 in range(0, 180, 15):
+        hm = (colorful & (((hue - h0) % 180) < 22)).astype(np.uint8)
+        if hm.sum() > 30:
+            layers.append(cv2.morphologyEx(hm, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
+    cands = []
+    for layer in layers:
+        ne, lab, se, _ = cv2.connectedComponentsWithStats(layer, connectivity=8)
+        for i in range(1, ne):
+            cands.append((tuple(int(v) for v in se[i]), lab == i))
+    for (x, y, w, h, a), comp in cands:
+        if out[y:y + h, x:x + w].any():
+            continue  # já aceito por outra camada
         if x <= 1 or y <= 1 or x + w >= rw - 1 or y + h >= rh - 1:
             continue
-        if not (0.7 * lh <= h <= 2.0 * lh and 0.5 * lh <= w <= 2.4 * lh):
+        # emoji é quase quadrado e do tamanho de uma letra alta (ou um pouco maior)
+        if not (0.95 * lh <= max(w, h) <= 2.0 * lh and 0.7 <= w / float(h) <= 1.4):
             continue
         if a < 0.45 * w * h:
             continue
@@ -565,7 +645,7 @@ def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray, rects: list | None = N
         near = (lxr > x - 1.5 * lh) & (lx < x + w + 1.5 * lh)
         if not np.any(same & near):
             continue
-        out[lab == i] = 1
+        out[comp] = 1
         if rects is not None:
             rects.append((x, y, w, h))
     if out.any():
@@ -598,9 +678,63 @@ def _box_alpha(
         return np.ones(roi_bgr.shape[:2], dtype=np.float32), roi_bgr
 
     core = _color_core(roi_bgr, key_rgb, tolerance)
-    core = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    core = _open2(core)
     rh, rw = core.shape
     n, lab, st, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+    freed: set[int] = set()  # letras soltas de um fundo claro (já conferidas)
+    # Fundo claro encostado nas letras (roupa branca, parede): só as manchas grandes
+    # demais / cortadas pela borda são "descascadas"; as letras que estavam grudadas
+    # nelas se soltam e voltam. As letras já separadas não são mexidas.
+    if n > 2:
+        def edge(i):
+            return st[i, 0] == 0 or st[i, 1] == 0 or st[i, 0] + st[i, 2] >= rw or st[i, 1] + st[i, 3] >= rh
+        hs0 = [int(st[i, 3]) for i in range(1, n) if st[i, 4] >= 20 and not edge(i)]
+        lh0 = float(np.median(hs0)) if hs0 else 0.0
+        if lh0 >= 6:
+            big_ids = [
+                i for i in range(1, n)
+                if st[i, 4] >= 20 and (edge(i) or st[i, 3] > lh0 * 2.0 or st[i, 2] > lh0 * 2.5)
+            ]
+            ok_ids = [
+                i for i in range(1, n)
+                if i not in big_ids and st[i, 4] >= 20 and 0.6 * lh0 <= st[i, 3] <= 1.6 * lh0
+            ]
+            if big_ids and len(ok_ids) >= 2:
+                half = _stroke_half(core, lab, ok_ids)
+                med_a = float(np.median([st[i, 4] for i in ok_ids]))
+                blob = np.isin(lab, big_ids).astype(np.uint8)
+                # Fundo claro costuma ser um pouco menos branco que as letras: separa os
+                # dois tons (Otsu) e fica só com o mais claro, crescendo 1 px de volta.
+                mnc = roi_bgr.min(axis=2)
+                vals = mnc[blob > 0]
+                if len(vals) > 200:
+                    t = _otsu(vals)
+                    letter_lvl = float(np.median(mnc[np.isin(lab, ok_ids)]))
+                    if t < letter_lvl - 6:
+                        bright = (blob & (mnc > t)).astype(np.uint8)
+                        bright = _open2(bright)
+                        blob = cv2.dilate(bright, np.ones((3, 3), np.uint8)) & blob
+                pieces = _strip_wide(blob, half * 1.5 + 1)
+                pn, pl, ps, _ = cv2.connectedComponentsWithStats(pieces, connectivity=8)
+                gray0 = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+                keep = np.zeros_like(core)
+                for j in range(1, pn):
+                    x, y, w, h, a = (int(v) for v in ps[j])
+                    if x == 0 or y == 0 or x + w >= rw or y + h >= rh:
+                        continue
+                    fill = a / float(w * h)
+                    wide_ok = w <= 2.5 * lh0 or (w <= 9 * lh0 and 0.15 <= fill <= 0.75)  # letras grudadas
+                    if not (0.55 * lh0 <= h <= 2.0 * lh0 and wide_ok and a >= 0.3 * med_a):
+                        continue
+                    # precisa ter um pouco de sombra/contorno escuro em volta (letra, não tecido)
+                    pm = (pl[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3] == j).astype(np.uint8)
+                    ring = cv2.dilate(pm, np.ones((5, 5), np.uint8)) & (1 - pm)
+                    g = gray0[max(0, y - 3):y + h + 3, max(0, x - 3):x + w + 3]
+                    if ring.sum() and float((g[ring > 0] < 110).mean()) >= 0.12:
+                        keep[pl == j] = 1
+                core = (core & (1 - np.isin(lab, big_ids).astype(np.uint8))) | keep
+                n, lab, st, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+                freed = set(int(v) for v in np.unique(lab[keep > 0]) if v)
     # Sujeira mínima medida pelo tamanho das letras (no original era 12% da altura da
     # caixa, o que apagava acentos e pingos em caixas com várias linhas).
     big = st[1:, cv2.CC_STAT_HEIGHT][st[1:, cv2.CC_STAT_AREA] >= 20]
@@ -614,7 +748,7 @@ def _box_alpha(
         or st[i, 4] > rw * rh * 0.12
         or st[i, 4] < min_area
         or (lh > 0 and st[i, 3] > lh * 2.2)
-        or (lh > 0 and st[i, 2] > lh * 2.5)  # mancha larga demais para uma letra
+        or (lh > 0 and st[i, 2] > lh * 2.5 and i not in freed)  # mancha larga demais para uma letra
     ]
     # Igual ao detector: só é letra o que tem borda escura (contorno/sombra) em volta.
     # Pedaços de roupa branca, parede ou reflexo dentro da caixa não passam.
@@ -634,6 +768,8 @@ def _box_alpha(
         g = gray[y0:y1, x0:x1]
         dark_ratio = float((g[ring > 0] < 110).mean())
         contrast = float(g[m_i > 0].mean()) - float(g[ring > 0].mean())
+        if i in freed:
+            continue
         if dark_ratio < 0.3 and contrast < 70:
             bad.append(i)
         else:
@@ -656,15 +792,22 @@ def _box_alpha(
         cnt = np.zeros(rh, np.int32)
         for i in real:
             cnt[st[i, 1] : st[i, 1] + st[i, 3]] += 1
-        band = cnt >= min(3, len(real))  # linha de texto = várias letras na mesma altura
+        # linha de texto = várias letras na mesma altura (e não 3-4 letrinhas de estampa
+        # perto de uma linha com muitas letras)
+        band = cnt >= max(min(3, len(real)), 0.25 * float(cnt.max()))
         pad = max(2, int(round(lh * 0.5)))  # acentos e pingos ficam um pouco acima
         band = cv2.dilate(band.astype(np.uint8)[:, None], np.ones((2 * pad + 1, 1), np.uint8))[:, 0] > 0
         for i in range(1, n):
             if i in bad_set:
                 continue
             y, h, a = int(st[i, 1]), int(st[i, 3]), float(st[i, 4])
-            if not band[y : y + h].any() or a > med_area * 3.5:
+            if i in freed:
+                if not band[min(rh - 1, y + h // 2)]:
+                    bad.append(i)
+            elif not band[y : y + h].any() or a > med_area * 3.5:
                 bad.append(i)
+    else:
+        bad.extend(freed)  # sem letras "de verdade" por perto, pedaço solto não entra
     if bad:
         core[np.isin(lab, bad)] = 0
 
@@ -851,6 +994,9 @@ def read_phrase(frame_bgr: np.ndarray, settings: TextSettings) -> tuple[str, lis
                 size = int(round(base * min(1.35, max(0.85, lay["width"] / widest))))
         lay["size"] = size
         lines = _insert_emojis(roi, alpha, (x0, y0), lay, lines, settings)
+        # caixa que não tem nenhuma palavra (lixo do cenário que parecia letra): ignora
+        if not any(re.search(r"[0-9A-Za-zÀ-ÿ]{2}", ln) or any(_is_emoji(c) for c in ln) for ln in lines):
+            continue
         texts.append("\n".join(lines))
         layouts.append(lay)
     return "\n\n".join(texts), layouts
