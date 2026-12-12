@@ -363,7 +363,8 @@ def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
     for x0, y0, x1, y1, hmed, cnt in blocks:
         if cnt < 2 or (x1 - x0) < W * 0.04:  # "Eu:" já é uma frase
             continue
-        px, py = int(max(14, hmed * 1.8)), int(max(8, hmed * 0.55))
+        # folga lateral: cabe um emoji colado no começo/fim da frase
+        px, py = int(max(14, hmed * 3.0)), int(max(8, hmed * 0.55))
         out.append((
             max(0, int(x0) - px),
             max(0, int(y0) - py),
@@ -590,6 +591,71 @@ def missing_hints(
     return hints
 
 
+def _gap_emojis(roi_bgr: np.ndarray, lst: np.ndarray, lh: float, out: np.ndarray, rects: list | None) -> None:
+    """Emoji num buraco da linha (entre palavras, no começo ou no fim) sobre fundo
+    colorido, onde a cor sozinha não separa o emoji da foto: recorta com GrabCut."""
+    rh, rw = roi_bgr.shape[:2]
+    big = [r for r in lst if r[4] >= 20 and 0.5 * lh <= r[3] <= 1.5 * lh]
+    if len(big) < 2:
+        return
+    big.sort(key=lambda r: r[1] + r[3] / 2)
+    lines: list[list] = []
+    for r in big:
+        cy = r[1] + r[3] / 2
+        if lines and abs(cy - lines[-1][-1][0]) < lh * 0.6:
+            lines[-1].append((cy, r))
+        else:
+            lines.append([(cy, r)])
+    for ln in lines:
+        if len(ln) < 2:
+            continue
+        rs = sorted((r for _, r in ln), key=lambda r: r[0])
+        top = int(min(r[1] for r in rs))
+        bot = int(max(r[1] + r[3] for r in rs))
+        gaps = []
+        for a, b in zip(rs, rs[1:]):
+            g0, g1 = a[0] + a[2], b[0]
+            if g1 - g0 >= 1.1 * lh:
+                gaps.append((g0, g1))
+        x_end = rs[-1][0] + rs[-1][2]
+        gaps.append((x_end, min(rw, int(x_end + 3.2 * lh))))
+        for g0, g1 in gaps:
+            x0, x1 = int(g0 + 0.15 * lh), int(g1 - 0.15 * lh)
+            y0, y1 = max(0, int(top - 0.45 * lh)), min(rh, int(bot + 0.45 * lh))
+            if x1 - x0 < 0.8 * lh or y1 - y0 < 0.8 * lh or out[y0:y1, x0:x1].any():
+                continue
+            crop = roi_bgr[y0:y1, x0:x1]
+            if float(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].mean()) < 40:
+                continue  # nada colorido no buraco: é só espaço
+            try:
+                gm = np.zeros(crop.shape[:2], np.uint8)
+                bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+                cv2.grabCut(crop, gm, (1, 1, crop.shape[1] - 2, crop.shape[0] - 2), bgd, fgd, 3, cv2.GC_INIT_WITH_RECT)
+            except cv2.error:
+                continue
+            fg = ((gm == cv2.GC_FGD) | (gm == cv2.GC_PR_FGD)).astype(np.uint8)
+            n, lab, st, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+            if n < 2:
+                continue
+            k = 1 + int(np.argmax(st[1:, 4]))
+            x, y, w, h, a = (int(v) for v in st[k])
+            ch, cw = fg.shape
+            if x <= 0 or y <= 0 or x + w >= cw or y + h >= ch:
+                continue  # encosta na borda do buraco: é fundo, não um emoji solto
+            if not (0.85 * lh <= max(w, h) <= 2.2 * lh and 0.6 <= w / float(h) <= 1.6 and a >= 0.4 * w * h):
+                continue
+            comp = lab == k
+            sat = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32)
+            s_in = float(sat[comp].mean())
+            s_out = float(sat[~comp].mean()) if (~comp).any() else 0.0
+            if s_in < 110 or s_in < s_out + 30:
+                continue  # emoji é bem mais vivo que o fundo (mão, pele e roupa não passam)
+            sub = out[y0:y1, x0:x1]
+            sub[comp] = 1
+            if rects is not None:
+                rects.append((x0 + x, y0 + y, w, h))
+
+
 def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray, rects: list | None = None) -> np.ndarray:
     """Emojis coloridos na mesma linha das letras (o original simplesmente os perdia).
 
@@ -627,6 +693,8 @@ def _emoji_mask(roi_bgr: np.ndarray, letters: np.ndarray, rects: list | None = N
         ne, lab, se, _ = cv2.connectedComponentsWithStats(layer, connectivity=8)
         for i in range(1, ne):
             cands.append((tuple(int(v) for v in se[i]), lab == i))
+    # 1º os buracos da linha (recorte mais justo com GrabCut), depois as manchas de cor
+    _gap_emojis(roi_bgr, st[1:], lh, out, rects)
     for (x, y, w, h, a), comp in cands:
         if out[y:y + h, x:x + w].any():
             continue  # já aceito por outra camada

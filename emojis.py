@@ -62,7 +62,27 @@ def _features(rgba: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     rgb = np.clip(img[:, :, :3] * a + 128.0 * (1 - a), 0, 255).astype(np.uint8)
     g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
     colors = cv2.resize(rgb.astype(np.float32), (8, 8), interpolation=cv2.INTER_AREA).reshape(-1) / 255.0
-    return _grad_hist(g), colors
+    return _grad_hist(g), colors, _hue_hist(rgb, a[:, :, 0])
+
+
+def _hue_hist(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """Quanto de cada cor o emoji tem, sem importar onde (o desenho do iPhone e o do
+    Windows mudam, mas a cobra continua verde e o rosto continua amarelo)."""
+    import cv2
+
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    m = alpha > 0.5
+    if not m.any():
+        return np.zeros(14, np.float32)
+    h = hsv[:, :, 0][m].astype(int)
+    sat = hsv[:, :, 1][m].astype(np.float32) / 255.0
+    val = hsv[:, :, 2][m].astype(np.float32) / 255.0
+    colored = (sat > 0.25) & (val > 0.2)
+    hist = np.bincount((h[colored] * 12) // 180, minlength=12).astype(np.float32)
+    dark = float(((~colored) & (val <= 0.35)).sum())
+    light = float(((~colored) & (val > 0.35)).sum())
+    out = np.concatenate([hist, [dark, light]]).astype(np.float32)
+    return out / (out.sum() + 1e-6)
 
 
 def _render(e: str, font) -> np.ndarray | None:
@@ -106,14 +126,18 @@ def match(crop_rgba: np.ndarray, emoji_font) -> tuple[str, float] | None:
     bank = _bank(emoji_font)
     if not bank:
         return None
-    shape, colors = _features(crop_rgba)
+    shape, colors, hues = _features(crop_rgba)
     best, best_d = None, 1e9
-    for e, (sh2, c2) in bank.items():
-        d = (1.0 - float(shape @ sh2)) + 3.0 * float(np.mean(np.abs(colors - c2)))
+    for e, (sh2, c2, hu2) in bank.items():
+        d = (
+            (1.0 - float(shape @ sh2))
+            + 3.0 * float(np.mean(np.abs(colors - c2)))
+            + 0.6 * float(np.abs(hues - hu2).sum())
+        )
         if d < best_d:
             best, best_d = e, d
     return (best, best_d) if best is not None else None
 
 
 # distância abaixo da qual o emoji é considerado "parecido o bastante" para inserir
-MATCH_MAX = 0.75
+MATCH_MAX = 1.0
