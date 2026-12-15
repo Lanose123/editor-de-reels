@@ -34,6 +34,8 @@ class BatchItem:
     fixed_duration: float = 5.0
     fit: str = "cover"
     kenburns: bool = False
+    text_offset_x: float = 0.0  # -0.5 a 0.5 da largura
+    text_offset_y: float = 0.0  # -0.5 a 0.5 da altura
     photo_adj: photo_editor.PhotoAdjustments = field(default_factory=photo_editor.PhotoAdjustments)
     text: core.TextSettings = field(default_factory=lambda: core.TextSettings(mode="write"))
 
@@ -115,6 +117,17 @@ def pair_batch_items(
     return items
 
 
+def _wrap_responsive(text: str, max_chars: int = 26) -> str:
+    import textwrap
+    lines = []
+    for para in text.splitlines():
+        if not para.strip():
+            lines.append("")
+        else:
+            lines.extend(textwrap.wrap(para, width=max_chars) or [para])
+    return "\n".join(lines)
+
+
 def preview_batch_item(
     item: BatchItem,
     wm: core.Watermark | None = None,
@@ -124,10 +137,16 @@ def preview_batch_item(
     bgr = core.load_photo(item.image) if item.image and Path(item.image).exists() else np.zeros((height, width, 3), dtype=np.uint8)
     frame = photo_editor.apply_photo_adjustments(bgr, item.photo_adj, width, height, fit_mode=item.fit)
     item.text.mode = "write"
-    item.text.phrase = item.caption
-    if item.caption.strip():
+    wrapped = _wrap_responsive(item.caption)
+    item.text.phrase = wrapped
+    if wrapped.strip():
         layer = core.render_rewrite_layer(width, height, item.text)
         if layer is not None:
+            if abs(item.text_offset_x) > 1e-3 or abs(item.text_offset_y) > 1e-3:
+                dx = item.text_offset_x * width
+                dy = item.text_offset_y * height
+                m = np.float32([[1, 0, dx], [0, 1, dy]])
+                layer = cv2.warpAffine(layer, m, (width, height), borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
             frame = core.apply_layer(frame, layer)
     if wm and wm.enabled:
         wm_layer = core.render_watermark(width, height, wm)
@@ -147,7 +166,8 @@ def render_batch_item(
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> Path:
-    dur = item.fixed_duration if item.duration_mode == "fixed" else probe_audio_duration(item.audio)
+    has_audio = bool(item.audio and Path(item.audio).exists())
+    dur = item.fixed_duration if (item.duration_mode == "fixed" or not has_audio) else probe_audio_duration(item.audio)
     dur = max(0.5, float(dur))
 
     out_p = Path(out_path)

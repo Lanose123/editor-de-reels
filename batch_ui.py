@@ -32,6 +32,33 @@ import profiles
 import ui_common
 
 
+class DragPreviewLabel(QLabel):
+    """Prévia 9:16 interativa: permite arrastar o texto ou a foto com o mouse."""
+
+    def __init__(self, on_drag, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._on_drag = on_drag
+        self._last_pos = None
+        self.setMouseTracking(True)
+
+    def mousePressEvent(self, ev) -> None:
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self._last_pos = ev.position()
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._last_pos is not None and (ev.buttons() & Qt.MouseButton.LeftButton):
+            cur = ev.position()
+            w = max(1, self.width())
+            h = max(1, self.height())
+            dx = (cur.x() - self._last_pos.x()) / w
+            dy = (cur.y() - self._last_pos.y()) / h
+            self._last_pos = cur
+            self._on_drag(dx, dy)
+
+    def mouseReleaseEvent(self, ev) -> None:
+        self._last_pos = None
+
+
 class BatchCreatePage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -123,7 +150,17 @@ class BatchCreatePage(QWidget):
         # ---- Centro: Prévia 9:16 ----
         center = QWidget()
         cl_mid = QVBoxLayout(center)
-        self.preview_lbl = QLabel("Monte a fila para visualizar")
+        drag_row = QHBoxLayout()
+        drag_row.addWidget(QLabel("Arrastar na tela:"))
+        self.drag_target = QComboBox()
+        self.drag_target.addItem("Texto", "text")
+        self.drag_target.addItem("Foto", "photo")
+        drag_row.addWidget(self.drag_target)
+        drag_row.addStretch(1)
+        cl_mid.addLayout(drag_row)
+
+        self.preview_lbl = DragPreviewLabel(self._on_preview_drag)
+        self.preview_lbl.setText("Monte a fila para visualizar")
         self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_lbl.setMinimumSize(320, 568)
         self.preview_lbl.setStyleSheet("background: #141517; border: 1px solid #3D3F45; border-radius: 10px;")
@@ -186,6 +223,10 @@ class BatchCreatePage(QWidget):
         b_rst_p.clicked.connect(self._reset_photo_adj)
         pl.addWidget(b_rst_p)
         rl.addWidget(c_pho)
+
+        b_apply_all = QPushButton("Aplicar estilo/ajustes a todos")
+        b_apply_all.clicked.connect(self._apply_to_all)
+        rl.addWidget(b_apply_all)
 
         c_exp, el = ui_common.card("Exportação em Lote")
         self.clean_cb = QCheckBox("Limpar metadados")
@@ -352,6 +393,35 @@ class BatchCreatePage(QWidget):
         it.photo_adj.lightness = float(self.sl_lig.s.value())
         it.photo_adj.contrast = self.sl_con.s.value() / 100.0
         self._update_preview()
+
+    def _on_preview_drag(self, dx: float, dy: float) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        if self.drag_target.currentData() == "photo":
+            it.photo_adj.offset_x = max(-1.0, min(1.0, it.photo_adj.offset_x + dx))
+            it.photo_adj.offset_y = max(-1.0, min(1.0, it.photo_adj.offset_y + dy))
+        else:
+            it.text_offset_x = max(-0.5, min(0.5, it.text_offset_x + dx))
+            it.text_offset_y = max(-0.5, min(0.5, it.text_offset_y + dy))
+        self._update_preview()
+
+    def _apply_to_all(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        src = self.items[self.current_idx]
+        from dataclasses import replace
+        for it in self.items:
+            if it is src:
+                continue
+            it.duration_mode = src.duration_mode
+            it.fixed_duration = src.fixed_duration
+            it.kenburns = src.kenburns
+            it.text.font_scale = src.text.font_scale
+            it.text_offset_x = src.text_offset_x
+            it.text_offset_y = src.text_offset_y
+            it.photo_adj = replace(src.photo_adj)
+        QMessageBox.information(self, "Aplicado", f"Ajustes aplicados a todos os {len(self.items)} vídeos da fila.")
 
     def _reset_photo_adj(self) -> None:
         if 0 <= self.current_idx < len(self.items):
