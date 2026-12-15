@@ -980,37 +980,99 @@ def _box_alpha(
 _FONT_DIRS = [
     Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
     Path.home() / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts",
-    Path("/usr/share/fonts/truetype/dejavu"),
-    Path("/usr/share/fonts/truetype/noto"),
+    Path("/usr/share/fonts"),
+    Path("/usr/local/share/fonts"),
+    Path.home() / ".local" / "share" / "fonts",
+    Path.home() / ".fonts",
     Path("/System/Library/Fonts"),
 ]
+_FONT_CACHE: dict[tuple[str, ...], str | None] = {}
 
 
-def _font_path(candidates: tuple[str, ...]) -> str | None:
+def _fc_match(pattern: str) -> str | None:
+    if os.name == "nt":
+        return None
+    fc = shutil.which("fc-match")
+    if not fc:
+        return None
+    try:
+        out = subprocess.check_output(
+            [fc, "-f", "%{file}\n", pattern],
+            stderr=subprocess.DEVNULL, text=True, timeout=2,
+        ).strip()
+        if out and Path(out).is_file():
+            return out
+    except Exception:
+        pass
+    return None
+
+
+def _font_path(candidates: tuple[str, ...], fc_patterns: tuple[str, ...] = ()) -> str | None:
+    key = candidates + fc_patterns
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    # 1) Busca direta nas pastas conhecidas (rápido no Windows/macOS)
     for d in _FONT_DIRS:
+        if not d.exists():
+            continue
         for c in candidates:
             p = d / c
-            if p.exists():
+            if p.is_file():
+                _FONT_CACHE[key] = str(p)
                 return str(p)
+    # 2) Fontconfig no Linux (Fedora, Ubuntu, Arch, etc.)
+    for pat in fc_patterns:
+        found = _fc_match(pat)
+        if found:
+            _FONT_CACHE[key] = found
+            return found
+    # 3) Busca recursiva em /usr/share/fonts e pastas de usuário
+    cand_low = {c.lower() for c in candidates}
+    for d in _FONT_DIRS:
+        if not d.exists():
+            continue
+        try:
+            for p in d.rglob("*"):
+                if p.is_file() and p.name.lower() in cand_low:
+                    _FONT_CACHE[key] = str(p)
+                    return str(p)
+        except Exception:
+            continue
+    _FONT_CACHE[key] = None
     return None
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    p = _font_path(("segoeuib.ttf", "arialbd.ttf", "arial.ttf", "DejaVuSans-Bold.ttf"))
+    p = _font_path(
+        (
+            "segoeuib.ttf", "arialbd.ttf", "arial.ttf",
+            "Inter-Bold.ttf", "Inter-Bold.otf",
+            "NotoSans-Bold.ttf", "LiberationSans-Bold.ttf",
+            "DejaVuSans-Bold.ttf", "Cantarell-Bold.otf",
+            "Roboto-Bold.ttf", "FreeSansBold.ttf",
+        ),
+        fc_patterns=("sans-serif:bold", "DejaVu Sans:bold", "Liberation Sans:bold", "Noto Sans:bold"),
+    )
     if p:
         try:
             return ImageFont.truetype(p, size)
         except Exception:
             pass
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _emoji_font(size: int) -> ImageFont.FreeTypeFont | None:
-    p = _font_path(("seguiemj.ttf", "NotoColorEmoji.ttf", "Apple Color Emoji.ttc"))
+    p = _font_path(
+        ("seguiemj.ttf", "NotoColorEmoji.ttf", "Apple Color Emoji.ttc", "TwemojiMozilla.ttf"),
+        fc_patterns=("Noto Color Emoji", "emoji"),
+    )
     if not p:
         return None
     try:
-        if p.endswith("NotoColorEmoji.ttf"):
+        if "notocoloremoji" in p.lower():
             return ImageFont.truetype(p, 109)  # fonte bitmap: só existe nesse tamanho
         return ImageFont.truetype(p, size)
     except Exception:

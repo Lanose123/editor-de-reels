@@ -32,26 +32,26 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
-BG = "#1C1D20"
-SURF = "#25262A"
-SURF2 = "#303136"
-BORDER = "#3D3F45"
-VIEWER = "#141517"
-TEXT = "#ECECEE"
-MUTED = "#9A9CA4"
-FAINT = "#6E7078"
-ACCENT = "#3D6BFF"
-ACCENT_HOVER = "#5B82FF"
-ACCENT_PRESSED = "#2F57D6"
+BG = "#0F1117"
+SURF = "#161922"
+SURF2 = "#1F2330"
+BORDER = "#2A2F3D"
+VIEWER = "#0B0D12"
+TEXT = "#F1F3F9"
+MUTED = "#8E94A5"
+FAINT = "#5B6070"
+ACCENT = "#3B82F6"
+ACCENT_HOVER = "#60A5FA"
+ACCENT_PRESSED = "#2563EB"
 YELLOW = "#F2B33D"
-LIME = "#3FBF7F"
-RED = "#EF5B5B"
+LIME = "#34D399"
+RED = "#F87171"
 PINK = "#FF5DA2"
 
 STYLESHEET = f"""
 * {{
-    font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
-    font-size: 10pt;
+    font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Cantarell', sans-serif;
+    font-size: 9.5pt;
     color: {TEXT};
 }}
 QMainWindow, QWidget#central, QWidget#page {{
@@ -69,23 +69,21 @@ QFrame#panel, QFrame#card {{
 QFrame#viewer {{
     background: {VIEWER};
     border: 1px solid {BORDER};
-    border-radius: 10px;
+    border-radius: 12px;
 }}
 QLabel {{
     background: transparent;
 }}
 QLabel#h1 {{
-    font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
-    font-size: 15pt;
+    font-size: 14pt;
     font-weight: 700;
 }}
 QLabel#brand {{
-    font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
-    font-size: 13pt;
+    font-size: 12.5pt;
     font-weight: 700;
 }}
 QLabel#section {{
-    font-size: 9.5pt;
+    font-size: 9pt;
     font-weight: 700;
     color: {TEXT};
 }}
@@ -93,15 +91,23 @@ QLabel#muted {{
     color: {MUTED};
 }}
 QLabel#cap {{
-    font-size: 9pt;
+    font-size: 8.8pt;
     color: {MUTED};
+}}
+QLabel#valpill {{
+    background: {VIEWER};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 8.5pt;
+    color: {TEXT};
 }}
 QListWidget {{
     background: {VIEWER};
     border: 1px solid {BORDER};
     outline: none;
-    border-radius: 10px;
-    padding: 6px;
+    border-radius: 8px;
+    padding: 4px;
 }}
 QListWidget::item {{
     padding: 6px 8px;
@@ -109,7 +115,8 @@ QListWidget::item {{
     margin: 2px 0;
 }}
 QListWidget::item:selected {{
-    background: {ACCENT};
+    background: rgba(59, 130, 246, 0.22);
+    border: 1px solid rgba(59, 130, 246, 0.55);
     color: #FFFFFF;
 }}
 QListWidget::item:hover:!selected {{
@@ -118,17 +125,18 @@ QListWidget::item:hover:!selected {{
 QPushButton {{
     background: {SURF2};
     border: 1px solid {BORDER};
-    border-radius: 6px;
-    padding: 7px 13px;
+    border-radius: 7px;
+    padding: 7px 12px;
     font-weight: 600;
 }}
 QPushButton:hover {{
-    background: #3A3C42;
+    background: #272C3B;
+    border-color: #3A4154;
 }}
 QPushButton:disabled {{
     color: {FAINT};
-    background: #2A2B2F;
-    border-color: #34353A;
+    background: #1A1D26;
+    border-color: #242834;
 }}
 QPushButton:checked {{
     background: {ACCENT};
@@ -136,32 +144,113 @@ QPushButton:checked {{
     color: #FFFFFF;
 }}
 QPushButton#primary {{
-    background: {ACCENT};
-    border-color: {ACCENT};
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563EB, stop:1 #3B82F6);
+    border: 1px solid #3B82F6;
+    border-radius: 8px;
     color: #FFFFFF;
+    font-weight: 700;
 }}
 QPushButton#primary:hover {{
-    background: {ACCENT_HOVER};
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3B82F6, stop:1 #60A5FA);
 }}
 QPushButton#primary:pressed {{
     background: {ACCENT_PRESSED};
 }}
+QPushButton#gemini {{
+    background: #1A1F2E;
+    border: 1px solid #3B82F6;
+    border-radius: 8px;
+    padding: 8px 14px;
+    color: #DCE8FF;
+    font-weight: 600;
+}}
+QPushButton#gemini:hover {{
+    background: #222940;
+    border-color: #60A5FA;
+}}
 QPushButton#nav {{
     text-align: left;
-    padding: 9px 12px;
+    padding: 9px 11px;
     background: transparent;
     border: none;
     border-radius: 8px;
+    color: {MUTED};
+    font-weight: 600;
+}}
+QPushButton#nav:hover {{
+    background: {SURF2};
+    color: {TEXT};
 }}
 QPushButton#nav:checked {{
-    background: {ACCENT};
-    color: #FFFFFF;
+    background: rgba(59, 130, 246, 0.18);
+    border: 1px solid rgba(59, 130, 246, 0.45);
+    color: #93C5FD;
 }}
 QLineEdit, QTextEdit, QComboBox, QDoubleSpinBox {{
     background: {VIEWER};
     border: 1px solid {BORDER};
+    border-radius: 7px;
+    padding: 6px 9px;
+}}
+QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {{
+    border-color: {ACCENT};
+}}
+QSlider::groove:horizontal {{
+    height: 4px;
+    background: #262B38;
+    border-radius: 2px;
+}}
+QSlider::sub-page:horizontal {{
+    background: {ACCENT};
+    border-radius: 2px;
+}}
+QSlider::handle:horizontal {{
+    background: #FFFFFF;
+    border: 2px solid {ACCENT};
+    width: 12px;
+    height: 12px;
+    margin: -5px 0;
+    border-radius: 7px;
+}}
+QSlider::handle:horizontal:hover {{
+    background: #E0ECFF;
+}}
+QTabWidget::pane {{
+    border: none;
+    background: transparent;
+}}
+QTabWidget#underline QTabBar::tab {{
+    background: transparent;
+    color: {MUTED};
+    padding: 8px 14px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    font-weight: 600;
+}}
+QTabWidget#underline QTabBar::tab:selected {{
+    color: {TEXT};
+    border-bottom: 2px solid {ACCENT};
+}}
+QTabWidget#underline QTabBar::tab:hover:!selected {{
+    color: #CBD5E1;
+}}
+QTabWidget#segmented QTabBar {{
+    background: {VIEWER};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+QTabWidget#segmented QTabBar::tab {{
+    background: transparent;
+    color: {MUTED};
+    padding: 7px 16px;
+    margin: 3px;
     border-radius: 6px;
-    padding: 5px 8px;
+    font-weight: 600;
+}}
+QTabWidget#segmented QTabBar::tab:selected {{
+    background: {SURF2};
+    color: {TEXT};
+    border: 1px solid #3A4154;
 }}
 QScrollArea, QScrollArea > QWidget > QWidget {{
     background: transparent;
@@ -169,12 +258,12 @@ QScrollArea, QScrollArea > QWidget > QWidget {{
 }}
 QScrollBar:vertical {{
     background: transparent;
-    width: 8px;
+    width: 7px;
     margin: 2px 0;
 }}
 QScrollBar::handle:vertical {{
     background: {BORDER};
-    border-radius: 4px;
+    border-radius: 3px;
     min-height: 24px;
 }}
 QScrollBar::handle:vertical:hover {{
@@ -186,22 +275,20 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     height: 0px;
 }}
 QSplitter::handle {{
-    background: transparent;
-}}
-QSplitter::handle:hover {{
     background: {BORDER};
-    border-radius: 2px;
+    width: 1px;
 }}
 QProgressBar {{
     background: {VIEWER};
     border: 1px solid {BORDER};
-    border-radius: 6px;
+    border-radius: 5px;
     text-align: center;
-    height: 16px;
+    height: 10px;
+    font-size: 8pt;
 }}
 QProgressBar::chunk {{
     background: {ACCENT};
-    border-radius: 5px;
+    border-radius: 4px;
 }}
 """
 
@@ -301,7 +388,9 @@ class SliderRow(QWidget):
         lbl = QLabel(label)
         lbl.setObjectName("cap")
         self.val = QLabel()
-        self.val.setObjectName("cap")
+        self.val.setObjectName("valpill")
+        self.val.setMinimumWidth(44)
+        self.val.setAlignment(Qt.AlignmentFlag.AlignCenter)
         top.addWidget(lbl)
         top.addStretch()
         top.addWidget(self.val)

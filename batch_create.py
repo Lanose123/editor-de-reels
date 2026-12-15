@@ -32,6 +32,7 @@ class TextBlock:
     offset_y: float = -0.08
     font_scale: float = 1.0
     color: tuple[int, int, int] = (255, 255, 255)
+    rect: tuple[float, float, float, float] = (0.15, 0.35, 0.85, 0.49)
 
 
 @dataclass
@@ -159,24 +160,56 @@ def preview_batch_item(
         draw = ImageDraw.Draw(layer_pil)
         for blk in blocks:
             wrapped = _wrap_responsive(blk.text, max_chars=24)
-            if not wrapped.strip():
+            lines = [ln for ln in wrapped.splitlines()]
+            if not any(ln.strip() for ln in lines):
                 continue
-            font_px = max(20, int(height * 0.042 * blk.font_scale))
+            font_px = max(22, int(height * 0.044 * blk.font_scale))
             font = core._font(font_px)
-            stroke = max(2, int(font_px * 0.08))
+            efont = core._emoji_font(font_px)
+            stroke = max(2, int(font_px * 0.09))
+            line_h = int(font_px * 1.28)
+            total_h = line_h * len(lines)
             cx = width * (0.5 + blk.offset_x)
             cy = height * (0.5 + blk.offset_y)
+            top_y = cy - total_h / 2.0
             r, g, b = blk.color
-            draw.multiline_text(
-                (cx, cy),
-                wrapped,
-                font=font,
-                fill=(r, g, b, 255),
-                stroke_width=stroke,
-                stroke_fill=(0, 0, 0, 255),
-                anchor="mm",
-                align="center",
-                spacing=max(6, int(font_px * 0.22)),
+
+            min_x, max_x = width, 0.0
+            min_y, max_y = top_y, top_y + total_h
+            for li, ln in enumerate(lines):
+                segs = core._segments(ln)
+                line_w = 0.0
+                for seg, is_e in segs:
+                    if is_e:
+                        line_w += len(core._emoji_clusters(seg)) * font_px * 1.15
+                    else:
+                        line_w += draw.textlength(seg, font=font)
+                cur_x = cx - line_w / 2.0
+                min_x = min(min_x, cur_x)
+                max_x = max(max_x, cur_x + line_w)
+                base_y = top_y + li * line_h + font_px * 0.92
+                for seg, is_e in segs:
+                    if is_e:
+                        core._draw_emoji(layer_pil, seg, efont, cur_x, base_y, font_px)
+                        cur_x += len(core._emoji_clusters(seg)) * font_px * 1.15
+                    else:
+                        draw.text(
+                            (cur_x, top_y + li * line_h),
+                            seg,
+                            font=font,
+                            fill=(r, g, b, 255),
+                            stroke_width=stroke,
+                            stroke_fill=(0, 0, 0, 255),
+                        )
+                        cur_x += draw.textlength(seg, font=font)
+
+            pad_x = max(14.0, font_px * 0.35)
+            pad_y = max(10.0, font_px * 0.25)
+            blk.rect = (
+                max(0.0, (min_x - pad_x) / width),
+                max(0.0, (min_y - pad_y) / height),
+                min(1.0, (max_x + pad_x) / width),
+                min(1.0, (max_y + pad_y) / height),
             )
         rgba = np.asarray(layer_pil)
         bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)

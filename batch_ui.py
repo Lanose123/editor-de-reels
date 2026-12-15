@@ -1,4 +1,4 @@
-"""Aba 🎬 Criar em lote: layout moderno (Mídia em Abas | Canvas 9:16 | Inspetor em Abas)."""
+"""Aba 🎬 Criar em lote: layout fiel ao mockup aprovado (Mídia em Abas | Palco 9:16 | Inspetor em Abas)."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListView,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTabWidget,
     QTextEdit,
@@ -37,7 +39,7 @@ import ui_common
 
 
 class DragPreviewLabel(QLabel):
-    """Canvas 9:16 interativo: clique para selecionar bloco de texto ou foto, arraste para mover/redimensionar."""
+    """Canvas 9:16 interativo: mapeia coordenadas exatamente no pixmap exibido e abraça cada bloco de texto."""
 
     def __init__(self, on_transform, on_select, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -48,18 +50,34 @@ class DragPreviewLabel(QLabel):
         self.blocks_provider = lambda: []
         self._mode: str | None = None
         self._last_pos = None
+        self._raw_pix: QPixmap | None = None
         self.setMouseTracking(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(280, 480)
+
+    def set_frame_pixmap(self, pix: QPixmap) -> None:
+        self._raw_pix = pix
+        self.update()
+
+    def _pixmap_rect(self) -> QRectF:
+        if self._raw_pix is None or self._raw_pix.isNull():
+            return QRectF(0, 0, self.width(), self.height())
+        w, h = float(self.width()), float(self.height())
+        pw, ph = float(self._raw_pix.width()), float(self._raw_pix.height())
+        scale = min(w / max(1.0, pw), h / max(1.0, ph))
+        dw, dh = pw * scale, ph * scale
+        return QRectF((w - dw) / 2.0, (h - dh) / 2.0, dw, dh)
 
     def _block_rect_px(self, blk: batch_create.TextBlock) -> QRectF:
-        w, h = max(1, self.width()), max(1, self.height())
-        rw = w * min(0.88, 0.56 * blk.font_scale)
-        rh = h * min(0.35, 0.14 * blk.font_scale)
-        cx = w * (0.5 + blk.offset_x)
-        cy = h * (0.5 + blk.offset_y)
-        return QRectF(cx - rw / 2, cy - rh / 2, rw, rh)
-
-    def _photo_rect_px(self) -> QRectF:
-        return QRectF(8, 8, max(1, self.width() - 16), max(1, self.height() - 16))
+        pr = self._pixmap_rect()
+        x0, y0, x1, y1 = blk.rect
+        return QRectF(
+            pr.x() + x0 * pr.width(),
+            pr.y() + y0 * pr.height(),
+            max(24.0, (x1 - x0) * pr.width()),
+            max(20.0, (y1 - y0) * pr.height()),
+        )
 
     def _near_corner(self, pos, rect: QRectF) -> bool:
         for pt in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
@@ -89,8 +107,8 @@ class DragPreviewLabel(QLabel):
                 self.update()
                 return
 
-        p_rect = self._photo_rect_px()
-        if self.selected_kind == "photo" and self._near_corner(pos, p_rect):
+        pr = self._pixmap_rect()
+        if self.selected_kind == "photo" and self._near_corner(pos, pr):
             self._mode = "resize"
         else:
             self.selected_kind = "photo"
@@ -101,9 +119,9 @@ class DragPreviewLabel(QLabel):
     def mouseMoveEvent(self, ev) -> None:
         if self._last_pos is not None and (ev.buttons() & Qt.MouseButton.LeftButton):
             cur = ev.position()
-            w, h = max(1, self.width()), max(1, self.height())
-            dx = (cur.x() - self._last_pos.x()) / w
-            dy = (cur.y() - self._last_pos.y()) / h
+            pr = self._pixmap_rect()
+            dx = (cur.x() - self._last_pos.x()) / max(1.0, pr.width())
+            dy = (cur.y() - self._last_pos.y()) / max(1.0, pr.height())
             self._last_pos = cur
             self._on_transform(self.selected_kind, self.selected_block, self._mode or "move", dx, dy)
 
@@ -112,24 +130,41 @@ class DragPreviewLabel(QLabel):
         self._mode = None
 
     def paintEvent(self, ev) -> None:
-        super().paintEvent(ev)
-        if self.pixmap() is None or self.pixmap().isNull():
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        if self._raw_pix is None or self._raw_pix.isNull():
+            p.setPen(QColor("#8E94A5"))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Monte a fila para visualizar")
             return
+
+        pr = self._pixmap_rect()
+        from PySide6.QtGui import QPainterPath
+        path = QPainterPath()
+        path.addRoundedRect(pr, 12, 12)
+        p.save()
+        p.setClipPath(path)
+        p.drawPixmap(pr.toRect(), self._raw_pix)
+        p.restore()
+
+        p.setPen(QPen(QColor("#2A2F3D"), 1))
+        p.drawRoundedRect(pr, 12, 12)
+
         blocks = self.blocks_provider()
         if self.selected_kind == "text":
             if not (0 <= self.selected_block < len(blocks)):
                 return
             rect = self._block_rect_px(blocks[self.selected_block])
         else:
-            rect = self._photo_rect_px()
+            rect = pr.adjusted(4, 4, -4, -4)
 
-        p = QPainter(self)
-        p.setPen(QPen(QColor("#3D6BFF"), 2, Qt.PenStyle.DashLine))
-        p.drawRect(rect)
+        p.setPen(QPen(QColor("#3B82F6"), 2, Qt.PenStyle.DashLine))
+        p.drawRoundedRect(rect, 4, 4)
         p.setBrush(QColor("#FFFFFF"))
-        p.setPen(QPen(QColor("#3D6BFF"), 1.5))
+        p.setPen(QPen(QColor("#3B82F6"), 2))
         for pt in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
-            p.drawRect(int(pt.x() - 4), int(pt.y() - 4), 8, 8)
+            p.drawEllipse(pt, 5, 5)
 
 
 class BatchCreatePage(QWidget):
@@ -144,29 +179,41 @@ class BatchCreatePage(QWidget):
         self.pool = QThreadPool.globalInstance()
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(10, 10, 10, 10)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
         split = QSplitter(Qt.Orientation.Horizontal)
+        split.setHandleWidth(1)
 
         # ==========================================================
-        # COLUNA ESQUERDA: Abas de Mídia (Imagens/Áudios/Legendas) + Fila
+        # COLUNA ESQUERDA: Painel de Mídia (#161922)
         # ==========================================================
-        left = QWidget()
+        left = QFrame()
+        left.setStyleSheet("QFrame { background: #161922; border: none; }")
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(8)
+        ll.setContentsMargins(12, 10, 12, 12)
+        ll.setSpacing(10)
 
         media_tabs = QTabWidget()
+        media_tabs.setObjectName("underline")
 
-        # Tab Imagens (grade 2 colunas com miniaturas)
+        # Tab Imagens (grade 2 colunas)
         tab_img = QWidget()
         ti_l = QVBoxLayout(tab_img)
+        ti_l.setContentsMargins(0, 8, 0, 0)
+        ti_l.setSpacing(8)
+        b_gem_top = QPushButton("✨  Criar legendas com Gemini AI")
+        b_gem_top.setObjectName("gemini")
+        b_gem_top.clicked.connect(self._generate_captions_gemini)
+        ti_l.addWidget(b_gem_top)
+
         self.img_list = QListWidget()
         self.img_list.setViewMode(QListView.ViewMode.IconMode)
         self.img_list.setResizeMode(QListView.ResizeMode.Adjust)
         self.img_list.setMovement(QListView.Movement.Static)
-        self.img_list.setIconSize(QSize(104, 138))
-        self.img_list.setGridSize(QSize(124, 168))
+        self.img_list.setIconSize(QSize(112, 148))
+        self.img_list.setGridSize(QSize(128, 174))
         self.img_list.setSpacing(6)
+        self.img_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         ib = QHBoxLayout()
         b_add_i = QPushButton("+ Imagens")
         b_add_i.clicked.connect(self._add_images)
@@ -181,6 +228,8 @@ class BatchCreatePage(QWidget):
         # Tab Áudios
         tab_aud = QWidget()
         ta_l = QVBoxLayout(tab_aud)
+        ta_l.setContentsMargins(0, 8, 0, 0)
+        ta_l.setSpacing(8)
         self.aud_list = QListWidget()
         ab = QHBoxLayout()
         b_add_a = QPushButton("+ Áudios")
@@ -196,8 +245,10 @@ class BatchCreatePage(QWidget):
         # Tab Legendas
         tab_cap = QWidget()
         tc_l = QVBoxLayout(tab_cap)
-        b_gem_c = QPushButton("✨ Criar com Gemini AI")
-        b_gem_c.setObjectName("primary")
+        tc_l.setContentsMargins(0, 8, 0, 0)
+        tc_l.setSpacing(8)
+        b_gem_c = QPushButton("✨  Criar com Gemini AI")
+        b_gem_c.setObjectName("gemini")
         b_gem_c.clicked.connect(self._generate_captions_gemini)
         self.cap_list = QListWidget()
         cb1 = QHBoxLayout()
@@ -214,8 +265,9 @@ class BatchCreatePage(QWidget):
 
         ll.addWidget(media_tabs, 3)
 
-        # Controles de pareamento + Fila de Lote
+        # Pareamento
         pair_row = QHBoxLayout()
+        pair_row.setSpacing(6)
         self.pair_mode = QComboBox()
         self.pair_mode.addItem("Em ordem", "ordem")
         self.pair_mode.addItem("Aleatório", "aleatorio")
@@ -229,70 +281,105 @@ class BatchCreatePage(QWidget):
         pair_row.addWidget(b_ai_match)
         ll.addLayout(pair_row)
 
-        q_card, ql = ui_common.card("Fila de Lote (clique para editar 1 por 1)")
+        # Fila de Lote
+        q_hdr = QLabel("Fila de Lote")
+        q_hdr.setObjectName("section")
+        ll.addWidget(q_hdr)
         self.queue_list = QListWidget()
         self.queue_list.setIconSize(QSize(34, 46))
         self.queue_list.currentRowChanged.connect(self._select_item)
-        ql.addWidget(self.queue_list, 1)
-        ll.addWidget(q_card, 2)
+        ll.addWidget(self.queue_list, 2)
         split.addWidget(left)
 
         # ==========================================================
-        # CENTRO: Barra Flutuante + Canvas 9:16
+        # CENTRO: Palco Escuro (#0B0D12) + Pill Toolbar + Canvas 9:16
         # ==========================================================
-        center = QWidget()
+        center = QFrame()
+        center.setStyleSheet("QFrame { background: #0B0D12; border: none; }")
         cl_mid = QVBoxLayout(center)
-        cl_mid.setSpacing(8)
+        cl_mid.setContentsMargins(20, 14, 20, 14)
+        cl_mid.setSpacing(12)
 
-        pill = QHBoxLayout()
-        b_center = QPushButton("Centralizar")
+        # Barra flutuante estilo pill do mockup
+        top_bar = QHBoxLayout()
+        top_bar.addStretch(1)
+
+        pill_frame = QFrame()
+        pill_frame.setStyleSheet(
+            "QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }"
+            "QPushButton { background: transparent; border: none; padding: 6px 12px; color: #E2E8F0; font-weight: 600; }"
+            "QPushButton:hover { background: #232836; border-radius: 7px; }"
+        )
+        pl_in = QHBoxLayout(pill_frame)
+        pl_in.setContentsMargins(6, 4, 6, 4)
+        pl_in.setSpacing(4)
+        b_center = QPushButton("⌖  Centralizar")
         b_center.clicked.connect(self._center_selected)
-        b_add_txt = QPushButton("+ Texto")
+        b_add_txt = QPushButton("+  Texto")
         b_add_txt.clicked.connect(self._add_text_block)
-        self.hook_lbl = QLabel("Hook Score: —")
-        self.hook_lbl.setStyleSheet("color: #3FBF7F; font-weight: 600; padding: 0 8px;")
-        pill.addStretch(1)
-        pill.addWidget(b_center)
-        pill.addWidget(b_add_txt)
-        pill.addWidget(self.hook_lbl)
-        pill.addStretch(1)
-        cl_mid.addLayout(pill)
+        pl_in.addWidget(b_center)
+        pl_in.addWidget(b_add_txt)
+        top_bar.addWidget(pill_frame)
 
+        top_bar.addSpacing(10)
+
+        self.hook_lbl = QLabel("Hook Score  —")
+        self.hook_lbl.setStyleSheet(
+            "background: #14261E; border: 1px solid #1E4D38; border-radius: 10px; "
+            "color: #34D399; font-weight: 700; padding: 6px 14px;"
+        )
+        top_bar.addWidget(self.hook_lbl)
+        top_bar.addStretch(1)
+        cl_mid.addLayout(top_bar)
+
+        # Canvas central
         self.preview_lbl = DragPreviewLabel(self._on_preview_transform, self._on_preview_select)
         self.preview_lbl.blocks_provider = self._current_blocks
-        self.preview_lbl.setText("Monte a fila para visualizar")
-        self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_lbl.setMinimumSize(320, 568)
-        self.preview_lbl.setStyleSheet("background: #141517; border: 1px solid #2E3036; border-radius: 12px;")
         cl_mid.addWidget(self.preview_lbl, 1)
 
-        self.fold_lbl = QLabel("")
-        self.fold_lbl.setWordWrap(True)
-        self.fold_lbl.setStyleSheet("color: #9A9CA4; font-size: 11px;")
-        cl_mid.addWidget(self.fold_lbl)
+        # Rodapé limpo (sem sobrepor o vídeo)
+        foot = QFrame()
+        foot.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 8px; }")
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(12, 6, 12, 6)
+        self.fold_lbl = QLabel("9:16  •  Selecione um item na fila")
+        self.fold_lbl.setStyleSheet("color: #8E94A5; font-size: 8.8pt;")
+        self.fold_lbl.setWordWrap(False)
+        fl.addWidget(self.fold_lbl, 1)
+        cl_mid.addWidget(foot)
         split.addWidget(center)
 
         # ==========================================================
-        # DIREITA: Inspetor em Abas (Texto | Foto HSL | Exportar)
+        # DIREITA: Inspetor (#161922) com Abas Segmented Pill
         # ==========================================================
-        right = QWidget()
-        right.setMinimumWidth(330)
+        right = QFrame()
+        right.setMinimumWidth(310)
+        right.setStyleSheet("QFrame { background: #161922; border: none; }")
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(8)
+        rl.setContentsMargins(14, 12, 14, 14)
+        rl.setSpacing(12)
 
         insp_tabs = QTabWidget()
+        insp_tabs.setObjectName("segmented")
+        insp_tabs.tabBar().setExpanding(True)
 
         # Tab Texto
         t_tab = QWidget()
         tl = QVBoxLayout(t_tab)
+        tl.setContentsMargins(0, 12, 0, 0)
+        tl.setSpacing(10)
+        tl.addWidget(QLabel("Texto do bloco selecionado"))
         self.txt_edit = QTextEdit()
-        self.txt_edit.setMaximumHeight(95)
+        self.txt_edit.setMaximumHeight(96)
         self.txt_edit.textChanged.connect(self._on_text_edited)
-        b_rew = QPushButton("✨ Melhorar com Gemini")
+        tl.addWidget(self.txt_edit)
+        b_rew = QPushButton("✨  Melhorar com Gemini")
+        b_rew.setObjectName("gemini")
         b_rew.clicked.connect(self._rewrite_current_caption)
-        self.sl_font = ui_common.SliderRow("Tamanho (%)", 50, 200, 100)
+        tl.addWidget(b_rew)
+        self.sl_font = ui_common.SliderRow("Tamanho", 50, 200, 100, fmt="{:.0f}%")
         self.sl_font.s.valueChanged.connect(self._on_text_edited)
+        tl.addWidget(self.sl_font)
         row_tb = QHBoxLayout()
         b_color = QPushButton("Cor do texto")
         b_color.clicked.connect(self._pick_text_color)
@@ -300,10 +387,6 @@ class BatchCreatePage(QWidget):
         b_del_blk.clicked.connect(self._remove_text_block)
         row_tb.addWidget(b_color)
         row_tb.addWidget(b_del_blk)
-        tl.addWidget(QLabel("Texto do bloco selecionado"))
-        tl.addWidget(self.txt_edit)
-        tl.addWidget(b_rew)
-        tl.addWidget(self.sl_font)
         tl.addLayout(row_tb)
         tl.addStretch(1)
         insp_tabs.addTab(t_tab, "Texto")
@@ -311,24 +394,29 @@ class BatchCreatePage(QWidget):
         # Tab Foto HSL
         p_tab = QWidget()
         pl = QVBoxLayout(p_tab)
-        self.sl_scale = ui_common.SliderRow("Escala (%)", 20, 250, 100)
-        self.sl_rot = ui_common.SliderRow("Rotação (°)", -180, 180, 0)
-        self.sl_hue = ui_common.SliderRow("Matiz (H)", -180, 180, 0)
-        self.sl_sat = ui_common.SliderRow("Saturação (%)", 0, 200, 100)
-        self.sl_lig = ui_common.SliderRow("Luminosidade", -100, 100, 0)
-        self.sl_con = ui_common.SliderRow("Contraste (%)", 50, 200, 100)
+        pl.setContentsMargins(0, 12, 0, 0)
+        pl.setSpacing(12)
+        self.sl_scale = ui_common.SliderRow("Escala", 20, 250, 100, fmt="{:.0f}%")
+        self.sl_rot = ui_common.SliderRow("Rotação", -180, 180, 0, fmt="{:.0f}°")
+        self.sl_hue = ui_common.SliderRow("Matiz", -180, 180, 0, fmt="{:.0f}°")
+        self.sl_sat = ui_common.SliderRow("Saturação", 0, 200, 100, fmt="{:.0f}%")
+        self.sl_lig = ui_common.SliderRow("Luminosidade", -100, 100, 0, fmt="{:+.0f}%")
+        self.sl_con = ui_common.SliderRow("Contraste", 50, 200, 100, fmt="{:.0f}%")
         for s in (self.sl_scale, self.sl_rot, self.sl_hue, self.sl_sat, self.sl_lig, self.sl_con):
             s.s.valueChanged.connect(self._on_photo_edited)
             pl.addWidget(s)
-        b_rst_p = QPushButton("Resetar foto")
+        b_rst_p = QPushButton("Resetar ajustes da foto")
         b_rst_p.clicked.connect(self._reset_photo_adj)
         pl.addWidget(b_rst_p)
         pl.addStretch(1)
         insp_tabs.addTab(p_tab, "Foto HSL")
 
-        # Tab Exportar / Duração
+        # Tab Exportar
         e_tab = QWidget()
         el = QVBoxLayout(e_tab)
+        el.setContentsMargins(0, 12, 0, 0)
+        el.setSpacing(10)
+        el.addWidget(QLabel("Duração deste vídeo"))
         self.dur_mode = QComboBox()
         self.dur_mode.addItem("Igual ao áudio", "audio")
         self.dur_mode.addItem("Duração fixa (s)", "fixed")
@@ -336,6 +424,7 @@ class BatchCreatePage(QWidget):
         self.dur_spin = QDoubleSpinBox()
         self.dur_spin.setRange(0.5, 180.0)
         self.dur_spin.setValue(5.0)
+        self.dur_spin.setSuffix(" s")
         self.dur_spin.valueChanged.connect(self._on_export_opts_edited)
         self.kenburns_cb = QCheckBox("Zoom suave (Ken Burns)")
         self.kenburns_cb.toggled.connect(self._on_export_opts_edited)
@@ -343,11 +432,11 @@ class BatchCreatePage(QWidget):
         self.clean_cb.setChecked(True)
         b_apply_all = QPushButton("Aplicar estilo/ajustes a todos")
         b_apply_all.clicked.connect(self._apply_to_all)
-        el.addWidget(QLabel("Duração deste vídeo"))
         el.addWidget(self.dur_mode)
         el.addWidget(self.dur_spin)
         el.addWidget(self.kenburns_cb)
         el.addWidget(self.clean_cb)
+        el.addSpacing(6)
         el.addWidget(b_apply_all)
         el.addStretch(1)
         insp_tabs.addTab(e_tab, "Exportar")
@@ -355,30 +444,21 @@ class BatchCreatePage(QWidget):
         rl.addWidget(insp_tabs, 1)
 
         self.prog = QProgressBar()
-        self.btn_export = QPushButton("Exportar Lote")
+        self.prog.setTextVisible(False)
+        self.btn_export = QPushButton("⬆  Exportar Lote")
         self.btn_export.setObjectName("primary")
-        self.btn_export.setMinimumHeight(38)
+        self.btn_export.setMinimumHeight(40)
         self.btn_export.clicked.connect(self._export_all)
         rl.addWidget(self.prog)
         rl.addWidget(self.btn_export)
 
         split.addWidget(right)
-        split.setSizes([320, 440, 340])
+        split.setSizes([300, 480, 320])
         root.addWidget(split)
 
         for lw in (self.aud_list, self.cap_list, self.queue_list):
             lw.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             lw.setWordWrap(True)
-            lw.setStyleSheet(
-                "QListWidget { background: #141517; border: 1px solid #2E3036; border-radius: 6px; padding: 4px; }"
-                "QListWidget::item { padding: 5px 8px; border-radius: 4px; color: #ECECEE; }"
-                "QListWidget::item:selected { background: rgba(61, 107, 255, 0.25); border-left: 3px solid #3D6BFF; color: #FFFFFF; }"
-            )
-        self.img_list.setStyleSheet(
-            "QListWidget { background: #141517; border: 1px solid #2E3036; border-radius: 6px; padding: 4px; }"
-            "QListWidget::item { padding: 4px; border-radius: 6px; color: #ECECEE; }"
-            "QListWidget::item:selected { background: rgba(61, 107, 255, 0.30); border: 1px solid #3D6BFF; }"
-        )
         self._refresh_lists()
 
     def _current_blocks(self) -> list[batch_create.TextBlock]:
@@ -403,9 +483,9 @@ class BatchCreatePage(QWidget):
             self.aud_list.addItem(Path(a).name)
         self.img_list.clear()
         for i in self.images:
-            it = QListWidgetItem(Path(i).name)
+            it = QListWidgetItem(Path(i).name[:16])
             try:
-                it.setIcon(ui_common.thumb_icon(core.load_photo(i), 104, 138))
+                it.setIcon(ui_common.thumb_icon(core.load_photo(i), 112, 148))
             except Exception:
                 pass
             self.img_list.addItem(it)
@@ -487,7 +567,7 @@ class BatchCreatePage(QWidget):
         self.queue_list.clear()
         for idx, it in enumerate(self.items, 1):
             an = Path(it.audio).name if it.audio else "sem áudio"
-            li = QListWidgetItem(f"{idx}. {it.caption[:24] or Path(it.image).name} ({an})")
+            li = QListWidgetItem(f"{idx}. {it.caption[:24] or Path(it.image).name}\n{an}")
             try:
                 li.setIcon(ui_common.thumb_icon(core.load_photo(it.image), 34, 46))
             except Exception:
@@ -518,16 +598,16 @@ class BatchCreatePage(QWidget):
                   self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_con.s):
             w.blockSignals(True)
         self.txt_edit.setPlainText(blk.text if blk else "")
-        self.sl_font.s.setValue(int(round((blk.font_scale if blk else 1.0) * 100)))
+        self.sl_font.setValue(int(round((blk.font_scale if blk else 1.0) * 100)))
         self.dur_mode.setCurrentIndex(0 if it.duration_mode == "audio" else 1)
         self.dur_spin.setValue(it.fixed_duration)
         self.kenburns_cb.setChecked(it.kenburns)
-        self.sl_scale.s.setValue(int(round(it.photo_adj.scale * 100)))
-        self.sl_rot.s.setValue(int(round(it.photo_adj.rotation)))
-        self.sl_hue.s.setValue(int(round(it.photo_adj.hue)))
-        self.sl_sat.s.setValue(int(round(it.photo_adj.saturation * 100)))
-        self.sl_lig.s.setValue(int(round(it.photo_adj.lightness)))
-        self.sl_con.s.setValue(int(round(it.photo_adj.contrast * 100)))
+        self.sl_scale.setValue(int(round(it.photo_adj.scale * 100)))
+        self.sl_rot.setValue(int(round(it.photo_adj.rotation)))
+        self.sl_hue.setValue(int(round(it.photo_adj.hue)))
+        self.sl_sat.setValue(int(round(it.photo_adj.saturation * 100)))
+        self.sl_lig.setValue(int(round(it.photo_adj.lightness)))
+        self.sl_con.setValue(int(round(it.photo_adj.contrast * 100)))
         for w in (self.txt_edit, self.dur_mode, self.dur_spin, self.kenburns_cb,
                   self.sl_font.s, self.sl_scale.s, self.sl_rot.s,
                   self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_con.s):
@@ -561,6 +641,7 @@ class BatchCreatePage(QWidget):
         it.duration_mode = self.dur_mode.currentData()
         it.fixed_duration = self.dur_spin.value()
         it.kenburns = self.kenburns_cb.isChecked()
+        self._update_preview()
 
     def _add_text_block(self) -> None:
         if not (0 <= self.current_idx < len(self.items)):
@@ -670,15 +751,13 @@ class BatchCreatePage(QWidget):
         it = self.items[self.current_idx]
         bgr = batch_create.preview_batch_item(it, width=540, height=960)
         qimg = ui_common.to_qimage(bgr)
-        pix = QPixmap.fromImage(qimg).scaled(
-            self.preview_lbl.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-        )
-        self.preview_lbl.setPixmap(pix)
+        self.preview_lbl.set_frame_pixmap(QPixmap.fromImage(qimg))
         full_txt = " ".join(b.text for b in it.ensure_blocks())
         sc, _ = ig_skills.score_hook(full_txt)
-        self.hook_lbl.setText(f"Hook Score: {sc}/100")
+        self.hook_lbl.setText(f"Hook Score  {sc}/100")
         vis, rest = ig_skills.feed_fold_preview(full_txt)
-        self.fold_lbl.setText(f"Feed (125 chars): {vis}" + (" [... mais]" if rest else ""))
+        dur_txt = f"{it.fixed_duration:.1f}s" if (it.duration_mode == "fixed" or not it.audio) else "áudio"
+        self.fold_lbl.setText(f"9:16  •  {dur_txt}  •  Feed: {vis[:75]}" + ("…" if len(vis) > 75 or rest else ""))
 
     def _export_all(self) -> None:
         if not self.items:

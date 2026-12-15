@@ -1063,8 +1063,7 @@ class Main(QMainWindow):
     def _build_sidebar(self) -> QFrame:
         sb = QFrame()
         sb.setObjectName("sidebar")
-        sb.setMinimumWidth(175)
-        sb.setMaximumWidth(220)
+        sb.setFixedWidth(202)
         lay = QVBoxLayout(sb)
         lay.setContentsMargins(14, 16, 14, 14)
         lay.setSpacing(10)
