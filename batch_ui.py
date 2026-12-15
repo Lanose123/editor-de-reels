@@ -33,30 +33,82 @@ import ui_common
 
 
 class DragPreviewLabel(QLabel):
-    """Prévia 9:16 interativa: permite arrastar o texto ou a foto com o mouse."""
+    """Prévia 9:16 interativa: clique para selecionar texto ou imagem, arraste para mover e use os cantos para redimensionar."""
 
-    def __init__(self, on_drag, parent: QWidget | None = None) -> None:
+    def __init__(self, on_transform, on_select, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._on_drag = on_drag
+        self._on_transform = on_transform
+        self._on_select = on_select
+        self.selected: str | None = "text"
+        self._mode: str | None = None
         self._last_pos = None
         self.setMouseTracking(True)
 
+    def _text_rect_px(self):
+        from PySide6.QtCore import QRectF
+        w, h = max(1, self.width()), max(1, self.height())
+        rw, rh = w * 0.72, h * 0.18
+        cx, cy = w * 0.5, h * 0.42
+        return QRectF(cx - rw / 2, cy - rh / 2, rw, rh)
+
+    def _photo_rect_px(self):
+        from PySide6.QtCore import QRectF
+        return QRectF(8, 8, max(1, self.width() - 16), max(1, self.height() - 16))
+
+    def _near_corner(self, pos, rect) -> bool:
+        for pt in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+            if (pos - pt).manhattanLength() <= 16:
+                return True
+        return False
+
     def mousePressEvent(self, ev) -> None:
-        if ev.button() == Qt.MouseButton.LeftButton:
-            self._last_pos = ev.position()
+        if ev.button() != Qt.MouseButton.LeftButton:
+            return
+        pos = ev.position()
+        self._last_pos = pos
+        t_rect = self._text_rect_px()
+        p_rect = self._photo_rect_px()
+        if self.selected == "text" and self._near_corner(pos, t_rect):
+            self._mode = "resize"
+        elif t_rect.contains(pos):
+            self.selected = "text"
+            self._mode = "move"
+            self._on_select("text")
+        elif self.selected == "photo" and self._near_corner(pos, p_rect):
+            self._mode = "resize"
+        else:
+            self.selected = "photo"
+            self._mode = "move"
+            self._on_select("photo")
+        self.update()
 
     def mouseMoveEvent(self, ev) -> None:
-        if self._last_pos is not None and (ev.buttons() & Qt.MouseButton.LeftButton):
+        if self._last_pos is not None and (ev.buttons() & Qt.MouseButton.LeftButton) and self.selected:
             cur = ev.position()
-            w = max(1, self.width())
-            h = max(1, self.height())
+            w, h = max(1, self.width()), max(1, self.height())
             dx = (cur.x() - self._last_pos.x()) / w
             dy = (cur.y() - self._last_pos.y()) / h
             self._last_pos = cur
-            self._on_drag(dx, dy)
+            self._on_transform(self.selected, self._mode or "move", dx, dy)
 
     def mouseReleaseEvent(self, ev) -> None:
         self._last_pos = None
+        self._mode = None
+
+    def paintEvent(self, ev) -> None:
+        super().paintEvent(ev)
+        if not self.selected or self.pixmap() is None or self.pixmap().isNull():
+            return
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        rect = self._text_rect_px() if self.selected == "text" else self._photo_rect_px()
+        pen = QPen(QColor("#3D6BFF"), 2, Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.drawRect(rect)
+        p.setBrush(QColor("#FFFFFF"))
+        p.setPen(QPen(QColor("#3D6BFF"), 1.5))
+        for pt in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+            p.drawRect(pt.x() - 4, pt.y() - 4, 8, 8)
 
 
 class BatchCreatePage(QWidget):
@@ -151,15 +203,15 @@ class BatchCreatePage(QWidget):
         center = QWidget()
         cl_mid = QVBoxLayout(center)
         drag_row = QHBoxLayout()
-        drag_row.addWidget(QLabel("Arrastar na tela:"))
-        self.drag_target = QComboBox()
-        self.drag_target.addItem("Texto", "text")
-        self.drag_target.addItem("Foto", "photo")
-        drag_row.addWidget(self.drag_target)
-        drag_row.addStretch(1)
+        self.sel_lbl = QLabel("Selecionado: Texto (clique no preview para alternar)")
+        self.sel_lbl.setStyleSheet("color: #9A9CA4; font-size: 11px;")
+        b_center = QPushButton("Centralizar")
+        b_center.clicked.connect(self._center_selected)
+        drag_row.addWidget(self.sel_lbl, 1)
+        drag_row.addWidget(b_center)
         cl_mid.addLayout(drag_row)
 
-        self.preview_lbl = DragPreviewLabel(self._on_preview_drag)
+        self.preview_lbl = DragPreviewLabel(self._on_preview_transform, self._on_preview_select)
         self.preview_lbl.setText("Monte a fila para visualizar")
         self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_lbl.setMinimumSize(320, 568)
@@ -414,16 +466,44 @@ class BatchCreatePage(QWidget):
         it.photo_adj.contrast = self.sl_con.s.value() / 100.0
         self._update_preview()
 
-    def _on_preview_drag(self, dx: float, dy: float) -> None:
+    def _on_preview_select(self, target: str) -> None:
+        self.sel_lbl.setText(f"Selecionado: {'Texto' if target == 'text' else 'Foto'} (arraste para mover, cantos para tamanho)")
+
+    def _on_preview_transform(self, target: str, mode: str, dx: float, dy: float) -> None:
         if not (0 <= self.current_idx < len(self.items)):
             return
         it = self.items[self.current_idx]
-        if self.drag_target.currentData() == "photo":
-            it.photo_adj.offset_x = max(-1.0, min(1.0, it.photo_adj.offset_x + dx))
-            it.photo_adj.offset_y = max(-1.0, min(1.0, it.photo_adj.offset_y + dy))
+        if mode == "resize":
+            delta = (dx + dy) * 1.5
+            if target == "photo":
+                it.photo_adj.scale = max(0.2, min(2.5, it.photo_adj.scale + delta))
+                self.sl_scale.s.blockSignals(True)
+                self.sl_scale.s.setValue(int(round(it.photo_adj.scale * 100)))
+                self.sl_scale.s.blockSignals(False)
+            else:
+                it.text.font_scale = max(0.5, min(2.0, it.text.font_scale + delta))
+                self.sl_font.s.blockSignals(True)
+                self.sl_font.s.setValue(int(round(it.text.font_scale * 100)))
+                self.sl_font.s.blockSignals(False)
         else:
-            it.text_offset_x = max(-0.5, min(0.5, it.text_offset_x + dx))
-            it.text_offset_y = max(-0.5, min(0.5, it.text_offset_y + dy))
+            if target == "photo":
+                it.photo_adj.offset_x = max(-1.0, min(1.0, it.photo_adj.offset_x + dx))
+                it.photo_adj.offset_y = max(-1.0, min(1.0, it.photo_adj.offset_y + dy))
+            else:
+                it.text_offset_x = max(-0.5, min(0.5, it.text_offset_x + dx))
+                it.text_offset_y = max(-0.5, min(0.5, it.text_offset_y + dy))
+        self._update_preview()
+
+    def _center_selected(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        if self.preview_lbl.selected == "photo":
+            it.photo_adj.offset_x = 0.0
+            it.photo_adj.offset_y = 0.0
+        else:
+            it.text_offset_x = 0.0
+            it.text_offset_y = 0.0
         self._update_preview()
 
     def _apply_to_all(self) -> None:
