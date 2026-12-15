@@ -335,6 +335,15 @@ class BatchCreatePage(QWidget):
             "color: #34D399; font-weight: 700; padding: 6px 14px;"
         )
         top_bar.addWidget(self.hook_lbl)
+
+        top_bar.addSpacing(8)
+
+        self.risk_lbl = QLabel("Risk Score  —")
+        self.risk_lbl.setStyleSheet(
+            "background: #14261E; border: 1px solid #1E4D38; border-radius: 10px; "
+            "color: #34D399; font-weight: 700; padding: 6px 14px;"
+        )
+        top_bar.addWidget(self.risk_lbl)
         top_bar.addStretch(1)
         cl_mid.addLayout(top_bar)
 
@@ -439,6 +448,7 @@ class BatchCreatePage(QWidget):
         self.kenburns_cb.toggled.connect(self._on_export_opts_edited)
         self.clean_cb = QCheckBox("Limpar metadados")
         self.clean_cb.setChecked(True)
+        self.clean_cb.toggled.connect(self._update_preview)
         b_apply_all = QPushButton("Aplicar estilo/ajustes a todos")
         b_apply_all.clicked.connect(self._apply_to_all)
         el.addWidget(self.dur_mode)
@@ -831,8 +841,28 @@ class BatchCreatePage(QWidget):
         qimg = ui_common.to_qimage(bgr)
         self.preview_lbl.set_frame_pixmap(QPixmap.fromImage(qimg))
         full_txt = " ".join(b.text for b in it.ensure_blocks())
-        sc, _ = ig_skills.score_hook(full_txt)
+        sc, h_tips = ig_skills.score_hook(full_txt)
         self.hook_lbl.setText(f"Hook Score  {sc}/100")
+        self.hook_lbl.setToolTip("\n• ".join(h_tips) if h_tips else "Ótimo gancho!")
+
+        has_aud = bool(it.audio and Path(it.audio).exists())
+        dur_val = it.fixed_duration if (it.duration_mode == "fixed" or not has_aud) else 5.0
+        r_score, r_level, r_reasons = ig_skills.score_risk(
+            full_txt,
+            has_audio=has_aud,
+            duration=dur_val,
+            clean_metadata=self.clean_cb.isChecked(),
+        )
+        self.risk_lbl.setText(f"Risk {r_level}  {r_score}/100")
+        self.risk_lbl.setToolTip("• " + "\n• ".join(r_reasons))
+        if r_score >= 60:
+            r_style = "background: #2C1519; border: 1px solid #7F1D1D; border-radius: 10px; color: #F87171; font-weight: 700; padding: 6px 14px;"
+        elif r_score >= 30:
+            r_style = "background: #2A2210; border: 1px solid #785A14; border-radius: 10px; color: #F2B33D; font-weight: 700; padding: 6px 14px;"
+        else:
+            r_style = "background: #14261E; border: 1px solid #1E4D38; border-radius: 10px; color: #34D399; font-weight: 700; padding: 6px 14px;"
+        self.risk_lbl.setStyleSheet(r_style)
+
         vis, rest = ig_skills.feed_fold_preview(full_txt)
         dur_txt = f"{it.fixed_duration:.1f}s" if (it.duration_mode == "fixed" or not it.audio) else "áudio"
         self.fold_lbl.setText(f"9:16  •  {dur_txt}  •  Feed: {vis[:75]}" + ("…" if len(vis) > 75 or rest else ""))

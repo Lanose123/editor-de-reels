@@ -73,3 +73,71 @@ def feed_fold_preview(caption: str, limit: int = 125) -> tuple[str, str]:
     if len(s) <= limit:
         return s, ""
     return s[:limit].rstrip() + "…", s[limit:].lstrip()
+
+
+_HIGH_RISK_WORDS = (
+    "onlyfans", "privacy", "xvideos", "porno", "pornô", "nudes", "pack",
+    "putaria", "sexo", "transar", "gozar", "buceta", "caralho", "boquete",
+    "whatsapp", "telegram", "pix", "compre agora", "https://", "http://", "www.",
+)
+_EXPLICIT_CTA_RE = re.compile(r"\blink\s+na\s+bio\b", re.I)
+
+
+def score_risk(
+    text: str,
+    *,
+    has_audio: bool = True,
+    duration: float = 5.0,
+    clean_metadata: bool = True,
+) -> tuple[int, str, list[str]]:
+    """Calcula o Risk Score (0-100) de shadowban/alcance/qualidade do vídeo.
+
+    Retorna (score, nivel ['Baixo'|'Médio'|'Alto'], motivos).
+    Quanto MENOR o score, mais seguro e limpo para Instagram/TikTok/Kwai.
+    """
+    s = humanize_text(text)
+    low = s.lower()
+    risk = 0
+    reasons: list[str] = []
+
+    flagged = [w for w in _HIGH_RISK_WORDS if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", low)]
+    if flagged:
+        risk += min(70, 35 * len(flagged))
+        reasons.append(f"Termos de alto risco/shadowban: {', '.join(flagged[:4])} (disfarce ou substitua por emoji).")
+
+    if _EXPLICIT_CTA_RE.search(low):
+        risk += 20
+        reasons.append("'link na bio' explícito reduz alcance — prefira '🔗 l1nk na b1o' ou deixe só na legenda.")
+
+    letters = [c for c in s if c.isalpha()]
+    if len(letters) >= 12 and sum(1 for c in letters if c.isupper()) / len(letters) > 0.65:
+        risk += 10
+        reasons.append("Excesso de MAIÚSCULAS pode parecer spam.")
+
+    if "!!!" in s or "???" in s:
+        risk += 8
+        reasons.append("Evite repetir pontuação (!!! / ???).")
+
+    words = s.split()
+    if len(words) > 28:
+        risk += 12
+        reasons.append("Texto muito longo na tela (> 28 palavras) derruba retenção.")
+
+    if not clean_metadata:
+        risk += 15
+        reasons.append("Metadados ativados: marque 'Limpar metadados' para evitar rastros de software.")
+
+    if duration < 2.0:
+        risk += 10
+        reasons.append("Duração muito curta (< 2s) pode prejudicar a entrega.")
+
+    if not has_audio:
+        risk += 5
+        reasons.append("Sem áudio: adicionar trilha costuma melhorar retenção e entrega.")
+
+    risk = max(0, min(100, risk))
+    level = "Alto" if risk >= 60 else ("Médio" if risk >= 30 else "Baixo")
+    if not reasons:
+        reasons.append("Nenhum fator de risco detectado — pronto para postar.")
+    return risk, level, reasons
+
