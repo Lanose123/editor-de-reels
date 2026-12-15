@@ -166,7 +166,7 @@ class BatchCreatePage(QWidget):
         b_rew = QPushButton("✨ Melhorar com Gemini")
         b_rew.clicked.connect(self._rewrite_current_caption)
         self.sl_font = ui_common.SliderRow("Tamanho (%)", 50, 150, 100)
-        self.sl_font.slider.valueChanged.connect(self._on_item_edited)
+        self.sl_font.s.valueChanged.connect(self._on_item_edited)
         tl.addWidget(self.txt_edit)
         tl.addWidget(b_rew)
         tl.addWidget(self.sl_font)
@@ -180,7 +180,7 @@ class BatchCreatePage(QWidget):
         self.sl_lig = ui_common.SliderRow("Luminosidade", -100, 100, 0)
         self.sl_con = ui_common.SliderRow("Contraste (%)", 50, 200, 100)
         for s in (self.sl_scale, self.sl_rot, self.sl_hue, self.sl_sat, self.sl_lig, self.sl_con):
-            s.slider.valueChanged.connect(self._on_item_edited)
+            s.s.valueChanged.connect(self._on_item_edited)
             pl.addWidget(s)
         b_rst_p = QPushButton("Resetar foto")
         b_rst_p.clicked.connect(self._reset_photo_adj)
@@ -316,23 +316,23 @@ class BatchCreatePage(QWidget):
             return
         it = self.items[row]
         for w in (self.txt_edit, self.dur_mode, self.dur_spin, self.kenburns_cb,
-                  self.sl_font.slider, self.sl_scale.slider, self.sl_rot.slider,
-                  self.sl_hue.slider, self.sl_sat.slider, self.sl_lig.slider, self.sl_con.slider):
+                  self.sl_font.s, self.sl_scale.s, self.sl_rot.s,
+                  self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_con.s):
             w.blockSignals(True)
         self.txt_edit.setPlainText(it.caption)
         self.dur_mode.setCurrentIndex(0 if it.duration_mode == "audio" else 1)
         self.dur_spin.setValue(it.fixed_duration)
         self.kenburns_cb.setChecked(it.kenburns)
-        self.sl_font.slider.setValue(int(round(it.text.font_scale * 100)))
-        self.sl_scale.slider.setValue(int(round(it.photo_adj.scale * 100)))
-        self.sl_rot.slider.setValue(int(round(it.photo_adj.rotation)))
-        self.sl_hue.slider.setValue(int(round(it.photo_adj.hue)))
-        self.sl_sat.slider.setValue(int(round(it.photo_adj.saturation * 100)))
-        self.sl_lig.slider.setValue(int(round(it.photo_adj.lightness)))
-        self.sl_con.slider.setValue(int(round(it.photo_adj.contrast * 100)))
+        self.sl_font.s.setValue(int(round(it.text.font_scale * 100)))
+        self.sl_scale.s.setValue(int(round(it.photo_adj.scale * 100)))
+        self.sl_rot.s.setValue(int(round(it.photo_adj.rotation)))
+        self.sl_hue.s.setValue(int(round(it.photo_adj.hue)))
+        self.sl_sat.s.setValue(int(round(it.photo_adj.saturation * 100)))
+        self.sl_lig.s.setValue(int(round(it.photo_adj.lightness)))
+        self.sl_con.s.setValue(int(round(it.photo_adj.contrast * 100)))
         for w in (self.txt_edit, self.dur_mode, self.dur_spin, self.kenburns_cb,
-                  self.sl_font.slider, self.sl_scale.slider, self.sl_rot.slider,
-                  self.sl_hue.slider, self.sl_sat.slider, self.sl_lig.slider, self.sl_con.slider):
+                  self.sl_font.s, self.sl_scale.s, self.sl_rot.s,
+                  self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_con.s):
             w.blockSignals(False)
         self._update_preview()
 
@@ -344,13 +344,13 @@ class BatchCreatePage(QWidget):
         it.duration_mode = self.dur_mode.currentData()
         it.fixed_duration = self.dur_spin.value()
         it.kenburns = self.kenburns_cb.isChecked()
-        it.text.font_scale = self.sl_font.slider.value() / 100.0
-        it.photo_adj.scale = self.sl_scale.slider.value() / 100.0
-        it.photo_adj.rotation = float(self.sl_rot.slider.value())
-        it.photo_adj.hue = float(self.sl_hue.slider.value())
-        it.photo_adj.saturation = self.sl_sat.slider.value() / 100.0
-        it.photo_adj.lightness = float(self.sl_lig.slider.value())
-        it.photo_adj.contrast = self.sl_con.slider.value() / 100.0
+        it.text.font_scale = self.sl_font.s.value() / 100.0
+        it.photo_adj.scale = self.sl_scale.s.value() / 100.0
+        it.photo_adj.rotation = float(self.sl_rot.s.value())
+        it.photo_adj.hue = float(self.sl_hue.s.value())
+        it.photo_adj.saturation = self.sl_sat.s.value() / 100.0
+        it.photo_adj.lightness = float(self.sl_lig.s.value())
+        it.photo_adj.contrast = self.sl_con.s.value() / 100.0
         self._update_preview()
 
     def _reset_photo_adj(self) -> None:
