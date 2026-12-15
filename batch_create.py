@@ -134,22 +134,35 @@ def preview_batch_item(
     width: int = 1080,
     height: int = 1920,
 ) -> np.ndarray:
+    from PIL import Image, ImageDraw
+
     bgr = core.load_photo(item.image) if item.image and Path(item.image).exists() else np.zeros((height, width, 3), dtype=np.uint8)
     frame = photo_editor.apply_photo_adjustments(bgr, item.photo_adj, width, height, fit_mode=item.fit)
     item.text.mode = "write"
     wrapped = _wrap_responsive(item.caption, max_chars=24)
     item.text.phrase = wrapped
     if wrapped.strip():
-        if not item.text.boxes:
-            item.text.boxes = [(int(width * 0.08), int(height * 0.35), int(width * 0.92), int(height * 0.65))]
-        layer = core.render_rewrite_layer(width, height, item.text)
-        if layer is not None:
-            if abs(item.text_offset_x) > 1e-3 or abs(item.text_offset_y) > 1e-3:
-                dx = item.text_offset_x * width
-                dy = item.text_offset_y * height
-                m = np.float32([[1, 0, dx], [0, 1, dy]])
-                layer = cv2.warpAffine(layer, m, (width, height), borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
-            frame = core.apply_layer(frame, layer)
+        font_px = max(20, int(height * 0.042 * item.text.font_scale))
+        font = core._font(font_px)
+        stroke = max(2, int(font_px * 0.08))
+        layer_pil = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(layer_pil)
+        cx = width * (0.5 + item.text_offset_x)
+        cy = height * (0.42 + item.text_offset_y)
+        draw.multiline_text(
+            (cx, cy),
+            wrapped,
+            font=font,
+            fill=(255, 255, 255, 255),
+            stroke_width=stroke,
+            stroke_fill=(0, 0, 0, 255),
+            anchor="mm",
+            align="center",
+            spacing=max(6, int(font_px * 0.22)),
+        )
+        rgba = np.asarray(layer_pil)
+        bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+        frame = core.apply_layer(frame, bgra)
     if wm and wm.enabled:
         wm_layer = core.render_watermark(width, height, wm)
         if wm_layer is not None:
