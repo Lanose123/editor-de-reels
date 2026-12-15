@@ -242,9 +242,20 @@ class BatchCreatePage(QWidget):
         rl.addStretch(1)
 
         right_scroll.setWidget(right)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(340)
         split.addWidget(right_scroll)
-        split.setSizes([340, 380, 340])
+        split.setSizes([320, 420, 360])
         root.addWidget(split)
+
+        for lw in (self.aud_list, self.img_list, self.cap_list, self.queue_list):
+            lw.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            lw.setWordWrap(True)
+            lw.setStyleSheet(
+                "QListWidget { background: #141517; border: 1px solid #2E3036; border-radius: 6px; padding: 4px; }"
+                "QListWidget::item { padding: 5px 8px; border-radius: 4px; color: #ECECEE; }"
+                "QListWidget::item:selected { background: rgba(61, 107, 255, 0.25); border-left: 3px solid #3D6BFF; color: #FFFFFF; }"
+            )
         self._refresh_lists()
 
     def set_profile(self, prof: profiles.ModelProfile | None) -> None:

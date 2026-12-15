@@ -137,9 +137,11 @@ def preview_batch_item(
     bgr = core.load_photo(item.image) if item.image and Path(item.image).exists() else np.zeros((height, width, 3), dtype=np.uint8)
     frame = photo_editor.apply_photo_adjustments(bgr, item.photo_adj, width, height, fit_mode=item.fit)
     item.text.mode = "write"
-    wrapped = _wrap_responsive(item.caption)
+    wrapped = _wrap_responsive(item.caption, max_chars=24)
     item.text.phrase = wrapped
     if wrapped.strip():
+        if not item.text.boxes:
+            item.text.boxes = [(int(width * 0.08), int(height * 0.35), int(width * 0.92), int(height * 0.65))]
         layer = core.render_rewrite_layer(width, height, item.text)
         if layer is not None:
             if abs(item.text_offset_x) > 1e-3 or abs(item.text_offset_y) > 1e-3:
