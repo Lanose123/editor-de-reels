@@ -1,7 +1,7 @@
 """Aba 🎬 Criar em lote: layout fiel ao mockup aprovado (Mídia em Abas | Palco 9:16 | Inspetor em Abas)."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, QThreadPool, QTimer
@@ -887,3 +887,88 @@ class BatchCreatePage(QWidget):
         w.signals.done.connect(_done)
         w.signals.failed.connect(_fail)
         self.pool.start(w)
+
+    def export_state(self, base: Path) -> dict:
+        """Serializa áudios, imagens, legendas e fila completa do Criar em Lote com caminhos relativos."""
+        import projeto as _proj
+
+        serialized_items = []
+        for it in self.items:
+            blocks = [
+                {
+                    "text": b.text,
+                    "offset_x": float(b.offset_x),
+                    "offset_y": float(b.offset_y),
+                    "font_scale": float(b.font_scale),
+                    "color": list(b.color),
+                }
+                for b in it.ensure_blocks()
+            ]
+            serialized_items.append({
+                "audio": _proj._rel(it.audio, base),
+                "image": _proj._rel(it.image, base),
+                "caption": it.caption,
+                "duration_mode": it.duration_mode,
+                "fixed_duration": float(it.fixed_duration),
+                "fit": it.fit,
+                "kenburns": bool(it.kenburns),
+                "photo_adj": asdict(it.photo_adj),
+                "text_blocks": blocks,
+            })
+        return {
+            "profile_id": self.profile.id if self.profile else "",
+            "audios": [_proj._rel(a, base) for a in self.audios],
+            "images": [_proj._rel(i, base) for i in self.images],
+            "captions": list(self.captions),
+            "pair_mode": self.pair_mode.currentData(),
+            "items": serialized_items,
+        }
+
+    def import_state(self, state: dict, base: Path) -> None:
+        """Restaura áudios, imagens, legendas e fila completa do Criar em Lote."""
+        import projeto as _proj
+
+        if not isinstance(state, dict):
+            return
+        self.audios = [_proj._abs(a, base) for a in state.get("audios", []) if a]
+        self.images = [_proj._abs(i, base) for i in state.get("images", []) if i]
+        self.captions = [str(c) for c in state.get("captions", [])]
+        pm = state.get("pair_mode")
+        if pm:
+            idx = self.pair_mode.findData(pm)
+            if idx >= 0:
+                self.pair_mode.setCurrentIndex(idx)
+
+        loaded_items: list[batch_create.BatchItem] = []
+        adj_fields = set(photo_editor.PhotoAdjustments.__dataclass_fields__.keys())
+        for raw in state.get("items", []):
+            if not isinstance(raw, dict):
+                continue
+            adj_raw = {k: v for k, v in (raw.get("photo_adj") or {}).items() if k in adj_fields}
+            adj = photo_editor.PhotoAdjustments(**adj_raw)
+            blocks = []
+            for b in raw.get("text_blocks", []):
+                if not isinstance(b, dict):
+                    continue
+                col = b.get("color", [255, 255, 255])
+                blocks.append(batch_create.TextBlock(
+                    text=str(b.get("text", "")),
+                    offset_x=float(b.get("offset_x", 0.0)),
+                    offset_y=float(b.get("offset_y", -0.08)),
+                    font_scale=float(b.get("font_scale", 1.0)),
+                    color=(int(col[0]), int(col[1]), int(col[2])) if len(col) >= 3 else (255, 255, 255),
+                ))
+            loaded_items.append(batch_create.BatchItem(
+                audio=_proj._abs(raw.get("audio", ""), base),
+                image=_proj._abs(raw.get("image", ""), base),
+                caption=str(raw.get("caption", "")),
+                duration_mode=str(raw.get("duration_mode", "audio")),
+                fixed_duration=float(raw.get("fixed_duration", 5.0)),
+                fit=str(raw.get("fit", "cover")),
+                kenburns=bool(raw.get("kenburns", False)),
+                photo_adj=adj,
+                text_blocks=blocks,
+            ))
+        self.items = loaded_items
+        self._refresh_lists()
+        self._refresh_queue()

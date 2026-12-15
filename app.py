@@ -1342,11 +1342,28 @@ class Main(QMainWindow):
         else:
             self.settings_box.setEnabled(False)
 
+        if isinstance(info.get("batch"), dict):
+            batch_state = info["batch"]
+            pid = batch_state.get("profile_id")
+            if pid:
+                try:
+                    import profiles as _profiles
+                    self.set_active_profile(_profiles.load_profile(pid))
+                except Exception:
+                    pass
+            self.batch_page.import_state(batch_state, proj_path.parent)
+            if (not self.items and self.batch_page.items) or info.get("active_tab") == 1:
+                self.stack.setCurrentIndex(1)
+                btn = self._nav_group.button(1)
+                if btn:
+                    btn.setChecked(True)
+
         self.update_summary()
+        batch_n = len(self.batch_page.items)
         if from_reload:
             self.status.setText("Projeto atualizado (git pull)")
         else:
-            self.status.setText(f"Projeto carregado: {proj_path.name} ({len(self.items)} Reels)")
+            self.status.setText(f"Projeto carregado: {proj_path.name} ({len(self.items)} Reels, {batch_n} no lote)")
         return True
 
     @staticmethod
@@ -1392,17 +1409,23 @@ class Main(QMainWindow):
             else:
                 ex.pop("notas", None)
             extras.append(ex)
+        save_info = dict(self.project_info or {})
+        save_info["active_tab"] = self.stack.currentIndex()
+        save_info["batch"] = self.batch_page.export_state(path.parent)
         try:
             self._ignore_watch_until = time.monotonic() + 1.5
-            projeto.salvar(path, jobs, extras=extras, info=self.project_info)
+            projeto.salvar(path, jobs, extras=extras, info=save_info)
         except Exception as exc:
             QMessageBox.warning(self, APP_NAME, f"Não foi possível salvar o projeto:\n{exc}")
             return False
+        self.project_info = save_info
         self.project_path = path.resolve()
         self.project_dirty = False
         self._update_window_title()
         self._watch_project(self.project_path)
-        self.status.setText(f"Projeto salvo em {self.project_path.name}")
+        batch_n = len(self.batch_page.items)
+        self.status.setText(f"Projeto salvo em {self.project_path.name} ({len(jobs)} Reels, {batch_n} no lote)")
+        self.batch_page.fold_lbl.setText(f"✓ Projeto salvo em {self.project_path.name} ({batch_n} itens no lote)")
         return True
 
     def export_project(self) -> None:
