@@ -4,8 +4,8 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QThreadPool
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -177,6 +177,12 @@ class BatchCreatePage(QWidget):
         self.items: list[batch_create.BatchItem] = []
         self.current_idx: int = -1
         self.pool = QThreadPool.globalInstance()
+        self._thumb_cache: dict[tuple[str, int, int], QIcon] = {}
+        self._active_workers: list[ui_common.Worker] = []
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(16)
+        self._preview_timer.timeout.connect(self._render_preview_now)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -477,6 +483,46 @@ class BatchCreatePage(QWidget):
                     self.audios.append(a)
         self._refresh_lists()
 
+    def _thumb_icon_cached(self, path: str, w: int, h: int) -> QIcon | None:
+        if not path:
+            return None
+        key = (path, w, h)
+        hit = self._thumb_cache.get(key)
+        if hit is not None:
+            return hit
+        try:
+            bgr = batch_create._load_photo_cached(path)
+            if bgr is None:
+                return None
+            icon = ui_common.thumb_icon(bgr, w, h)
+            self._thumb_cache[key] = icon
+            return icon
+        except Exception:
+            return None
+
+    def _run_async(self, fn, on_done, on_error=None) -> None:
+        w = ui_common.Worker(fn)
+        self._active_workers.append(w)
+
+        def _cleanup() -> None:
+            if w in self._active_workers:
+                self._active_workers.remove(w)
+
+        def _ok(res) -> None:
+            _cleanup()
+            on_done(res)
+
+        def _fail(err: str) -> None:
+            _cleanup()
+            if on_error:
+                on_error(err)
+            else:
+                QMessageBox.warning(self, "Erro", err)
+
+        w.signals.done.connect(_ok)
+        w.signals.failed.connect(_fail)
+        self.pool.start(w)
+
     def _refresh_lists(self) -> None:
         self.aud_list.clear()
         for a in self.audios:
@@ -484,10 +530,9 @@ class BatchCreatePage(QWidget):
         self.img_list.clear()
         for i in self.images:
             it = QListWidgetItem(Path(i).name[:16])
-            try:
-                it.setIcon(ui_common.thumb_icon(core.load_photo(i), 112, 148))
-            except Exception:
-                pass
+            ic = self._thumb_icon_cached(i, 112, 148)
+            if ic is not None:
+                it.setIcon(ic)
             self.img_list.addItem(it)
         self.cap_list.clear()
         for c in self.captions:
@@ -527,19 +572,29 @@ class BatchCreatePage(QWidget):
         if not self.profile:
             QMessageBox.warning(self, "Perfil", "Selecione um perfil de modelo primeiro.")
             return
-        try:
-            caps = gemini_helper.generate_captions(self.profile, count=10)
+        prof = self.profile
+        self.fold_lbl.setText("⏳ Gerando legendas com Gemini…")
+
+        def _done(caps: list[str]) -> None:
             self.captions.extend(caps)
             self._refresh_lists()
-        except Exception as e:
-            QMessageBox.warning(self, "Gemini", str(e))
+            self.fold_lbl.setText(f"✓ {len(caps)} legendas geradas pelo Gemini.")
+
+        self._run_async(
+            lambda: gemini_helper.generate_captions(prof, count=10),
+            _done,
+            lambda err: (self.fold_lbl.setText("Erro no Gemini."), QMessageBox.warning(self, "Gemini", err)),
+        )
 
     def _ai_match_batch(self) -> None:
         if not self.profile or not self.images:
             QMessageBox.warning(self, "Dados insuficientes", "Tenha um perfil e ao menos uma imagem.")
             return
-        try:
-            res = gemini_helper.recommend_batch_matches(self.profile, self.images, self.audios, self.captions)
+        prof = self.profile
+        imgs, auds, caps = list(self.images), list(self.audios), list(self.captions)
+        self.fold_lbl.setText("⏳ Combinando lote com Gemini…")
+
+        def _done(res: dict) -> None:
             combos = res.get("combos") or []
             if combos:
                 def _safe_idx(val, size: int) -> int:
@@ -554,18 +609,22 @@ class BatchCreatePage(QWidget):
                 for c in combos:
                     if not isinstance(c, dict):
                         continue
-                    ii = _safe_idx(c.get("image_idx"), len(self.images))
-                    ai = _safe_idx(c.get("audio_idx"), len(self.audios))
-                    ci = _safe_idx(c.get("caption_idx"), len(self.captions))
-                    cap = self.captions[ci] if self.captions else ""
-                    aud = self.audios[ai] if self.audios else ""
-                    self.items.append(batch_create.BatchItem(audio=aud, image=self.images[ii], caption=cap))
+                    ii = _safe_idx(c.get("image_idx"), len(imgs))
+                    ai = _safe_idx(c.get("audio_idx"), len(auds))
+                    ci = _safe_idx(c.get("caption_idx"), len(caps))
+                    cap = caps[ci] if caps else ""
+                    aud = auds[ai] if auds else ""
+                    self.items.append(batch_create.BatchItem(audio=aud, image=imgs[ii], caption=cap))
                 self._refresh_queue()
             dicas = "\n• ".join(res.get("dicas") or [])
             if dicas:
                 QMessageBox.information(self, "Dicas de Performance (Gemini)", f"• {dicas}")
-        except Exception as e:
-            QMessageBox.warning(self, "Gemini", str(e))
+
+        self._run_async(
+            lambda: gemini_helper.recommend_batch_matches(prof, imgs, auds, caps),
+            _done,
+            lambda err: (self.fold_lbl.setText("Erro no Gemini."), QMessageBox.warning(self, "Gemini", err)),
+        )
 
     def _rebuild_queue(self) -> None:
         self.items = batch_create.pair_batch_items(
@@ -578,10 +637,9 @@ class BatchCreatePage(QWidget):
         for idx, it in enumerate(self.items, 1):
             an = Path(it.audio).name if it.audio else "sem áudio"
             li = QListWidgetItem(f"{idx}. {it.caption[:24] or Path(it.image).name}\n{an}")
-            try:
-                li.setIcon(ui_common.thumb_icon(core.load_photo(it.image), 34, 46))
-            except Exception:
-                pass
+            ic = self._thumb_icon_cached(it.image, 34, 46)
+            if ic is not None:
+                li.setIcon(ic)
             self.queue_list.addItem(li)
         if self.items:
             self.queue_list.setCurrentRow(0)
@@ -749,13 +807,20 @@ class BatchCreatePage(QWidget):
     def _rewrite_current_caption(self) -> None:
         if not self.profile or not (0 <= self.current_idx < len(self.items)):
             return
-        try:
-            nova = gemini_helper.rewrite_caption(self.txt_edit.toPlainText(), self.profile)
-            self.txt_edit.setPlainText(nova)
-        except Exception as e:
-            QMessageBox.warning(self, "Gemini", str(e))
+        prof = self.profile
+        txt = self.txt_edit.toPlainText()
+        self.fold_lbl.setText("⏳ Melhorando legenda com Gemini…")
+        self._run_async(
+            lambda: gemini_helper.rewrite_caption(txt, prof),
+            lambda nova: self.txt_edit.setPlainText(nova),
+            lambda err: (self.fold_lbl.setText("Erro no Gemini."), QMessageBox.warning(self, "Gemini", err)),
+        )
 
     def _update_preview(self) -> None:
+        if not self._preview_timer.isActive():
+            self._preview_timer.start()
+
+    def _render_preview_now(self) -> None:
         if not (0 <= self.current_idx < len(self.items)):
             return
         it = self.items[self.current_idx]

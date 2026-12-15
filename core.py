@@ -1042,6 +1042,10 @@ def _font_path(candidates: tuple[str, ...], fc_patterns: tuple[str, ...] = ()) -
     return None
 
 
+from functools import lru_cache as _lru_cache
+
+
+@_lru_cache(maxsize=64)
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     p = _font_path(
         (
@@ -1064,6 +1068,7 @@ def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         return ImageFont.load_default()
 
 
+@_lru_cache(maxsize=32)
 def _emoji_font(size: int) -> ImageFont.FreeTypeFont | None:
     p = _font_path(
         ("seguiemj.ttf", "NotoColorEmoji.ttf", "Apple Color Emoji.ttc", "TwemojiMozilla.ttf"),

@@ -144,6 +144,54 @@ def _wrap_responsive(text: str, max_chars: int = 26) -> str:
     return "\n".join(lines)
 
 
+from collections import OrderedDict
+from dataclasses import astuple as _astuple
+
+_PHOTO_CACHE: OrderedDict[tuple[str, float], np.ndarray] = OrderedDict()
+_BG_CACHE: OrderedDict[tuple, np.ndarray] = OrderedDict()
+
+
+def _load_photo_cached(path: str) -> np.ndarray | None:
+    if not path:
+        return None
+    p = Path(path)
+    if not p.exists():
+        return None
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    key = (str(p), mtime)
+    hit = _PHOTO_CACHE.get(key)
+    if hit is not None:
+        _PHOTO_CACHE.move_to_end(key)
+        return hit
+    bgr = core.load_photo(p)
+    _PHOTO_CACHE[key] = bgr
+    if len(_PHOTO_CACHE) > 24:
+        _PHOTO_CACHE.popitem(last=False)
+    return bgr
+
+
+def _get_adjusted_bg(item: BatchItem, width: int, height: int) -> np.ndarray:
+    p = Path(item.image) if item.image else None
+    mtime = p.stat().st_mtime if (p and p.exists()) else 0.0
+    key = (item.image, mtime, width, height, item.fit, _astuple(item.photo_adj))
+    hit = _BG_CACHE.get(key)
+    if hit is not None:
+        _BG_CACHE.move_to_end(key)
+        return hit.copy()
+    bgr = _load_photo_cached(item.image)
+    if bgr is None:
+        bg = np.zeros((height, width, 3), dtype=np.uint8)
+    else:
+        bg = photo_editor.apply_photo_adjustments(bgr, item.photo_adj, width, height, fit_mode=item.fit)
+    _BG_CACHE[key] = bg
+    if len(_BG_CACHE) > 16:
+        _BG_CACHE.popitem(last=False)
+    return bg.copy()
+
+
 def preview_batch_item(
     item: BatchItem,
     wm: core.Watermark | None = None,
@@ -152,8 +200,7 @@ def preview_batch_item(
 ) -> np.ndarray:
     from PIL import Image, ImageDraw
 
-    bgr = core.load_photo(item.image) if item.image and Path(item.image).exists() else np.zeros((height, width, 3), dtype=np.uint8)
-    frame = photo_editor.apply_photo_adjustments(bgr, item.photo_adj, width, height, fit_mode=item.fit)
+    frame = _get_adjusted_bg(item, width, height)
     blocks = item.ensure_blocks()
     if blocks:
         layer_pil = Image.new("RGBA", (width, height), (0, 0, 0, 0))
