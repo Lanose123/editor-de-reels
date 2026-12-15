@@ -542,11 +542,21 @@ class BatchCreatePage(QWidget):
             res = gemini_helper.recommend_batch_matches(self.profile, self.images, self.audios, self.captions)
             combos = res.get("combos") or []
             if combos:
+                def _safe_idx(val, size: int) -> int:
+                    if val is None or size <= 0:
+                        return 0
+                    try:
+                        return int(val) % size
+                    except (TypeError, ValueError):
+                        return 0
+
                 self.items = []
                 for c in combos:
-                    ii = int(c.get("image_idx", 0)) % len(self.images)
-                    ai = int(c.get("audio_idx", 0)) % max(1, len(self.audios))
-                    ci = int(c.get("caption_idx", 0)) % max(1, len(self.captions))
+                    if not isinstance(c, dict):
+                        continue
+                    ii = _safe_idx(c.get("image_idx"), len(self.images))
+                    ai = _safe_idx(c.get("audio_idx"), len(self.audios))
+                    ci = _safe_idx(c.get("caption_idx"), len(self.captions))
                     cap = self.captions[ci] if self.captions else ""
                     aud = self.audios[ai] if self.audios else ""
                     self.items.append(batch_create.BatchItem(audio=aud, image=self.images[ii], caption=cap))
