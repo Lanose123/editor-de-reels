@@ -1071,17 +1071,18 @@ def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 @_lru_cache(maxsize=32)
 def _emoji_font(size: int) -> ImageFont.FreeTypeFont | None:
     p = _font_path(
-        ("seguiemj.ttf", "NotoColorEmoji.ttf", "Apple Color Emoji.ttc", "TwemojiMozilla.ttf"),
+        ("seguiemj.ttf", "NotoColorEmoji.ttf", "Noto-COLRv1.ttf", "Apple Color Emoji.ttc", "TwemojiMozilla.ttf"),
         fc_patterns=("Noto Color Emoji", "emoji"),
     )
     if not p:
         return None
-    try:
-        if "notocoloremoji" in p.lower():
-            return ImageFont.truetype(p, 109)  # fonte bitmap: só existe nesse tamanho
-        return ImageFont.truetype(p, size)
-    except Exception:
-        return None
+    sizes = (109, 128, size, 64) if "notocoloremoji" in p.lower() else (size, 109, 128, 64)
+    for sz in sizes:
+        try:
+            return ImageFont.truetype(p, sz)
+        except Exception:
+            continue
+    return None
 
 
 def _is_emoji(ch: str) -> bool:
@@ -1481,7 +1482,7 @@ def _render_sys_emoji(cluster: str, efont) -> Image.Image | None:
             crop = tmp.crop(bb)
             arr = np.asarray(crop)
             # Se a fonte não tem o glifo colorido (desenhou caixa tofu monocromática), tenta fallback
-            if cand != candidates[-1] and int(arr[:, :, :3].ptp(axis=2).max()) == 0:
+            if cand != candidates[-1] and int(np.ptp(arr[:, :, :3], axis=2).max()) == 0:
                 continue
             return crop
         except Exception:

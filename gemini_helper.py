@@ -98,42 +98,114 @@ def _profile_context(profile: profiles.ModelProfile) -> str:
     return "\n".join(lines)
 
 
+_REF_PHRASES_CACHE: list[str] | None = None
+
+
+def _load_reference_phrases() -> list[str]:
+    global _REF_PHRASES_CACHE
+    if _REF_PHRASES_CACHE is not None:
+        return _REF_PHRASES_CACHE
+    proj = Path(__file__).resolve().parent / "edicoes" / "projeto.reelsproj"
+    out: list[str] = []
+    if proj.exists():
+        try:
+            data = json.loads(proj.read_text(encoding="utf-8"))
+            seen: set[str] = set()
+            for r in data.get("reels", []):
+                p = ((r.get("text") or {}).get("phrase") or "").strip()
+                if p and p not in seen:
+                    seen.add(p)
+                    out.append(p)
+        except Exception:
+            pass
+    _REF_PHRASES_CACHE = out
+    return out
+
+
+def _sample_reference_phrases(k: int = 16) -> str:
+    import random
+    refs = _load_reference_phrases()
+    if not refs:
+        return ""
+    sample = random.sample(refs, min(k, len(refs)))
+    return "\n".join(f"- {p.replace(chr(10), ' / ')}" for p in sample)
+
+
+def _enforce_user_emoji_rules(text: str, profile: profiles.ModelProfile) -> str:
+    """Garante que instruções do usuário sobre emoji de link (🔗) em 'link/l1nk na bio' sejam respeitadas."""
+    import re
+    s = ig_skills.humanize_text(text)
+    if not s:
+        return s
+    ai = profile.ai_config
+    rules_blob = f"{ai.must_include} {ai.extra_instructions}".lower()
+    wants_link_emoji = ("🔗" in rules_blob) or ("emoji" in rules_blob and ("link" in rules_blob or "l1nk" in rules_blob))
+    if wants_link_emoji and "🔗" not in s:
+        m = re.search(r"\b(l[i1!]nk[i1]?\s+na\s+b[i1!]o|b[i1!]o)\b", s, flags=re.I)
+        if m:
+            s = s[: m.start()] + "🔗 " + s[m.start() :]
+    return s
+
+
+def _mandatory_rules_block(profile: profiles.ModelProfile) -> str:
+    ai = profile.ai_config
+    rules = [
+        "- USE EMOJIS UNICODE REAIS diretamente no texto (ex.: 🔗, 🔥, 🙈, 🤭, 😈, 👀, 👄, 🥺, 🗣️) combinando com o tom da frase.",
+        "- Escreva em português coloquial real do Instagram brasileiro (vc, tá, pq, pra, frases curtas e diretas), sem cara de texto de IA.",
+        "- NUNCA use travessão (—).",
+    ]
+    if ai.must_include:
+        rules.append(f"- OBRIGATÓRIO INCLUIR (siga exatamente): {ai.must_include}")
+    if ai.extra_instructions:
+        rules.append(f"- INSTRUÇÕES OBRIGATÓRIAS DO USUÁRIO (prioridade máxima — siga literalmente, inclusive emojis pedidos como 🔗 para link/l1nk na bio): {ai.extra_instructions}")
+    if ai.avoid_words:
+        rules.append(f"- PROIBIDO USAR: {ai.avoid_words}")
+    return "\n".join(rules)
+
+
 def test_connection(api_key: str) -> str:
     return _call_gemini("Responda apenas: OK", api_key=api_key)
 
 
 def generate_captions(profile: profiles.ModelProfile, count: int = 10, topic: str = "") -> list[str]:
     formulas = "\n".join(f"- {f}" for f in ig_skills.HOOK_FORMULAS)
+    refs = _sample_reference_phrases(16)
+    ref_block = f"EXEMPLOS REAIS QUE PERFORMAM BEM (imite esse ritmo, naturalidade e uso de emojis, adaptando ao estilo da modelo):\n{refs}\n\n" if refs else ""
     prompt = (
         "Você é um estrategista de Reels/TikTok/Kwai focado em retenção e conversão.\n"
-        "Gere exatamente {count} frases/legendas curtas em português do Brasil, naturais e humanas "
-        "(sem travessões '—', sem clichês de IA).\n\n"
+        f"Gere exatamente {count} frases/legendas curtas em português do Brasil.\n\n"
         f"PERFIL DA MODELO:\n{_profile_context(profile)}\n\n"
+        f"REGRAS OBRIGATÓRIAS:\n{_mandatory_rules_block(profile)}\n\n"
+        f"{ref_block}"
         f"FÓRMULAS DE HOOK:\n{formulas}\n\n"
         f"Tema/contexto extra: {topic or 'livre dentro do estilo da modelo'}\n\n"
-        "Retorne APENAS um JSON válido no formato: [\"frase 1\", \"frase 2\", ...]"
-    ).format(count=count)
+        "Retorne APENAS um JSON válido UTF-8 com os emojis preservados, no formato: [\"frase 1\", \"frase 2\", ...]"
+    )
     raw = _call_gemini(prompt)
     m = raw[raw.find("[") : raw.rfind("]") + 1] if "[" in raw and "]" in raw else ""
     if m:
         try:
             items = json.loads(m)
-            return [ig_skills.humanize_text(str(x)) for x in items if str(x).strip()]
+            return [_enforce_user_emoji_rules(str(x), profile) for x in items if str(x).strip()]
         except Exception:
             pass
-    return [ig_skills.humanize_text(ln.lstrip("-•0123456789. ")) for ln in raw.splitlines() if ln.strip()][:count]
+    return [_enforce_user_emoji_rules(ln.lstrip("-•0123456789. "), profile) for ln in raw.splitlines() if ln.strip()][:count]
 
 
 def rewrite_caption(caption: str, profile: profiles.ModelProfile, instruction: str = "") -> str:
+    refs = _sample_reference_phrases(10)
+    ref_block = f"EXEMPLOS REAIS DE REFERÊNCIA:\n{refs}\n\n" if refs else ""
     prompt = (
         "Reescreva a legenda abaixo para Reels/TikTok/Kwai mantendo a voz da modelo, "
-        "mais natural, humana e com gancho forte nos primeiros 2 segundos.\n\n"
+        "mais natural, humana, com emojis adequados e gancho forte nos primeiros 2 segundos.\n\n"
         f"PERFIL:\n{_profile_context(profile)}\n\n"
+        f"REGRAS OBRIGATÓRIAS:\n{_mandatory_rules_block(profile)}\n\n"
+        f"{ref_block}"
         f"LEGENDA ORIGINAL: {caption}\n"
         f"INSTRUÇÃO: {instruction or 'melhorar retenção e conversão'}\n\n"
-        "Retorne APENAS a nova legenda, sem aspas extras."
+        "Retorne APENAS a nova legenda (com emojis Unicode reais), sem aspas extras."
     )
-    return ig_skills.humanize_text(_call_gemini(prompt))
+    return _enforce_user_emoji_rules(_call_gemini(prompt), profile)
 
 
 def recommend_batch_matches(

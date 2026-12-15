@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import re
 
-# Caracteres invisíveis / marcas d'água de texto geradas por LLMs
-_INVISIBLE_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]")
+# Caracteres invisíveis / marcas d'água de texto geradas por LLMs (preserva \u200D ZWJ de emojis compostos)
+_INVISIBLE_RE = re.compile(r"[\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]")
 
 # Clichês comuns de IA em PT-BR e EN que derrubam retenção
 _AI_SLOP = (
