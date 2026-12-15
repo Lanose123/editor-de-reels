@@ -1,0 +1,39 @@
+{
+  "id": "lauren",
+  "name": "Lauren",
+  "niche_style": "Gostosa sedutora, influencer, safada",
+  "notes": "Deve instigar o desejo do cliente, gerando duvida e desejo por mais.",
+  "photos": [
+    "/home/ldks/Desktop/projects/editor-de-reels/perfis/lauren/fotos/ComfyUI_temp_xzhsd_00001_oqxfk_1797300564.jpg",
+    "/home/ldks/Desktop/projects/editor-de-reels/perfis/lauren/fotos/FaceSwap_00001_seyua_1797290305.png",
+    "/home/ldks/Desktop/projects/editor-de-reels/perfis/lauren/fotos/ComfyUI_temp_osiza_00001_iaelb_1797288900.jpg",
+    "/home/ldks/Desktop/projects/editor-de-reels/perfis/lauren/fotos/FaceSwap_00002_sppac_1797195325.png"
+  ],
+  "audios": [],
+  "ai_config": {
+    "archetypes": [
+      "Patricinha",
+      "Caseira / Natural",
+      "Milf / Madura"
+    ],
+    "tones": [
+      "Provocante",
+      "Direto / Confiante",
+      "Desabafo / Íntimo"
+    ],
+    "cta_styles": [
+      "Link na bio"
+    ],
+    "caption_lengths": [
+      "Curta (impacto 1 linha)",
+      "Média (2-3 linhas)",
+      "Pergunta aberta"
+    ],
+    "persona_notes": "",
+    "target_audience": "",
+    "must_include": "",
+    "avoid_words": "",
+    "extra_instructions": "Evitar colocar palavras de duplo sentido sem usar caracteres especiais no lugar de vogais ou sem usar emojis que tem relação com a palavra no lugar da palavra."
+  },
+  "default_text_style": {}
+}
