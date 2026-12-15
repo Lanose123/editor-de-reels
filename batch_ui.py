@@ -313,35 +313,35 @@ class BatchCreatePage(QWidget):
         pill_frame = QFrame()
         pill_frame.setStyleSheet(
             "QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }"
-            "QPushButton { background: transparent; border: none; padding: 6px 12px; color: #E2E8F0; font-weight: 600; }"
+            "QPushButton { background: transparent; border: none; padding: 5px 10px; color: #E2E8F0; font-weight: 600; font-size: 8.8pt; }"
             "QPushButton:hover { background: #232836; border-radius: 7px; }"
         )
         pl_in = QHBoxLayout(pill_frame)
-        pl_in.setContentsMargins(6, 4, 6, 4)
-        pl_in.setSpacing(4)
-        b_center = QPushButton("⌖  Centralizar")
+        pl_in.setContentsMargins(4, 3, 4, 3)
+        pl_in.setSpacing(2)
+        b_center = QPushButton("Centralizar")
         b_center.clicked.connect(self._center_selected)
-        b_add_txt = QPushButton("+  Texto")
+        b_add_txt = QPushButton("+ Texto")
         b_add_txt.clicked.connect(self._add_text_block)
         pl_in.addWidget(b_center)
         pl_in.addWidget(b_add_txt)
         top_bar.addWidget(pill_frame)
 
-        top_bar.addSpacing(10)
+        top_bar.addSpacing(6)
 
-        self.hook_lbl = QLabel("Hook Score  —")
+        self.hook_lbl = QLabel("Hook —")
         self.hook_lbl.setStyleSheet(
             "background: #14261E; border: 1px solid #1E4D38; border-radius: 10px; "
-            "color: #34D399; font-weight: 700; padding: 6px 14px;"
+            "color: #34D399; font-weight: 700; font-size: 8.8pt; padding: 5px 10px;"
         )
         top_bar.addWidget(self.hook_lbl)
 
-        top_bar.addSpacing(8)
+        top_bar.addSpacing(6)
 
-        self.risk_lbl = QLabel("Risk Score  —")
+        self.risk_lbl = QLabel("Risco —")
         self.risk_lbl.setStyleSheet(
             "background: #14261E; border: 1px solid #1E4D38; border-radius: 10px; "
-            "color: #34D399; font-weight: 700; padding: 6px 14px;"
+            "color: #34D399; font-weight: 700; font-size: 8.8pt; padding: 5px 10px;"
         )
         top_bar.addWidget(self.risk_lbl)
         top_bar.addStretch(1)
@@ -842,7 +842,7 @@ class BatchCreatePage(QWidget):
         self.preview_lbl.set_frame_pixmap(QPixmap.fromImage(qimg))
         full_txt = " ".join(b.text for b in it.ensure_blocks())
         sc, h_tips = ig_skills.score_hook(full_txt)
-        self.hook_lbl.setText(f"Hook Score  {sc}/100")
+        self.hook_lbl.setText(f"Hook {sc}")
         self.hook_lbl.setToolTip("\n• ".join(h_tips) if h_tips else "Ótimo gancho!")
 
         has_aud = bool(it.audio and Path(it.audio).exists())
@@ -853,14 +853,14 @@ class BatchCreatePage(QWidget):
             duration=dur_val,
             clean_metadata=self.clean_cb.isChecked(),
         )
-        self.risk_lbl.setText(f"Risk {r_level}  {r_score}/100")
+        self.risk_lbl.setText(f"Risco {r_level} {r_score}")
         self.risk_lbl.setToolTip("• " + "\n• ".join(r_reasons))
         if r_score >= 60:
-            r_style = "background: #2C1519; border: 1px solid #7F1D1D; border-radius: 10px; color: #F87171; font-weight: 700; padding: 6px 14px;"
+            r_style = "background: #2C1519; border: 1px solid #7F1D1D; border-radius: 10px; color: #F87171; font-weight: 700; font-size: 8.8pt; padding: 5px 10px;"
         elif r_score >= 30:
-            r_style = "background: #2A2210; border: 1px solid #785A14; border-radius: 10px; color: #F2B33D; font-weight: 700; padding: 6px 14px;"
+            r_style = "background: #2A2210; border: 1px solid #785A14; border-radius: 10px; color: #F2B33D; font-weight: 700; font-size: 8.8pt; padding: 5px 10px;"
         else:
-            r_style = "background: #14261E; border: 1px solid #1E4D38; border-radius: 10px; color: #34D399; font-weight: 700; padding: 6px 14px;"
+            r_style = "background: #14261E; border: 1px solid #1E4D38; border-radius: 10px; color: #34D399; font-weight: 700; font-size: 8.8pt; padding: 5px 10px;"
         self.risk_lbl.setStyleSheet(r_style)
 
         vis, rest = ig_skills.feed_fold_preview(full_txt)

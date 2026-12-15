@@ -1558,19 +1558,19 @@ def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size
     """Desenha emojis do tamanho da letra. Se o mesmo emoji estava no Reels original,
     cola o recorte dele (desenho do iPhone); senão usa o renderizador colorido (Qt6/sistema)."""
     for cluster in _emoji_clusters(seg):
-        orig = _original_emoji(pool, cluster)
-        if orig is not None:
-            target = int(size * 1.05)
-            orig = orig.resize((max(1, int(orig.width * target / max(1, orig.height))), target), Image.LANCZOS)
-            img.alpha_composite(orig, (int(x), int(base_y - target * 0.88)))
-            x += size * 1.15
-            continue
-        crop = _render_sys_emoji(cluster, efont)
+        crop = _original_emoji(pool, cluster)
+        if crop is None:
+            crop = _render_sys_emoji(cluster, efont)
         if crop is not None:
             target = int(size * 1.05)
-            crop = crop.resize((max(1, int(crop.width * target / max(1, crop.height))), target), Image.LANCZOS)
-            img.alpha_composite(crop, (int(x), int(base_y - target * 0.88)))
-        x += size * 1.15
+            scale = min(target / max(1, crop.width), target / max(1, crop.height))
+            nw = max(1, int(round(crop.width * scale)))
+            nh = max(1, int(round(crop.height * scale)))
+            crop = crop.resize((nw, nh), Image.LANCZOS)
+            oy = int(base_y - target * 0.88 + (target - nh) / 2)
+            ox = int(x + (target - nw) / 2)
+            img.alpha_composite(crop, (ox, oy))
+        x += size * 1.18
 
 
 def uses_rewrite(settings: TextSettings) -> bool:
