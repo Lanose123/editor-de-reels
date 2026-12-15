@@ -31,6 +31,7 @@ def all_emojis() -> list[str]:
 # ---------- reconhecimento ----------
 
 _BANK: dict | None = None
+_BANK_FONT_KEY = None
 _SIZE = 32
 
 
@@ -53,7 +54,7 @@ def _grad_hist(g: np.ndarray, cells: int = 4, bins: int = 8) -> np.ndarray:
     return h / (np.linalg.norm(h) + 1e-6)
 
 
-def _features(rgba: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _features(rgba: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Imagem RGBA quadrada -> (forma: bordas por região, cores 8x8)."""
     import cv2
 
@@ -108,14 +109,16 @@ def _render(e: str, font) -> np.ndarray | None:
 
 
 def _bank(emoji_font) -> dict:
-    global _BANK
-    if _BANK is None:
+    global _BANK, _BANK_FONT_KEY
+    key = (getattr(emoji_font, "path", None), getattr(emoji_font, "size", None))
+    if _BANK is None or _BANK_FONT_KEY != key:
         bank = {}
         for e in all_emojis():
             arr = _render(e, emoji_font)
             if arr is not None:
                 bank[e] = _features(arr)
         _BANK = bank
+        _BANK_FONT_KEY = key
     return _BANK
 
 

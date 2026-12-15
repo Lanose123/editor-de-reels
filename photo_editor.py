@@ -56,7 +56,8 @@ def apply_photo_adjustments(
         base = cv2.warpAffine(
             base, m, (out_w, out_h),
             flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REFLECT_101,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0),
         )
 
     # Coloração HSL (BGR -> HLS no OpenCV: H in [0..179], L in [0..255], S in [0..255])

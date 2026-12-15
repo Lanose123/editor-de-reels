@@ -13,12 +13,10 @@
   "ai_config": {
     "archetypes": [
       "Patricinha",
-      "Caseira / Natural",
-      "Milf / Madura"
+      "Caseira / Natural"
     ],
     "tones": [
       "Provocante",
-      "Direto / Confiante",
       "Desabafo / Íntimo"
     ],
     "cta_styles": [
@@ -26,14 +24,13 @@
     ],
     "caption_lengths": [
       "Curta (impacto 1 linha)",
-      "Média (2-3 linhas)",
       "Pergunta aberta"
     ],
     "persona_notes": "",
     "target_audience": "",
     "must_include": "",
     "avoid_words": "",
-    "extra_instructions": "Evitar colocar palavras de duplo sentido sem usar caracteres especiais no lugar de vogais ou sem usar emojis que tem relação com a palavra no lugar da palavra."
+    "extra_instructions": "Evitar colocar palavras de duplo sentido sem usar caracteres especiais no lugar de vogais ou sem usar emojis que tem relação com a palavra no lugar da palavra. use sempre que for se referir a Link na bio assim: L1nki na B10 ou emoji de link + na b10.\n\na intenção é a criação de frases safadas que gerem engajamento!\n\nex:\n\nhomens, seu p_4l tem veia?\no que voce faria comigo se tivessermos 30 minutos sozinhos?\nsó pra mostrar a blusinha nova rsrs\n\n\nprecisam ser frases que gerem engajamento e que combinem com a foto!"
   },
   "default_text_style": {}
 }

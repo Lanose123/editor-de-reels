@@ -1,0 +1,404 @@
+{
+ "formato": "editor-de-reels/projeto",
+ "versao": 1,
+ "info": {
+  "active_tab": 1,
+  "batch": {
+   "profile_id": "lauren",
+   "audios": [],
+   "images": [
+    "perfis/lauren/fotos/ComfyUI_temp_xzhsd_00001_oqxfk_1797300564.jpg",
+    "perfis/lauren/fotos/FaceSwap_00001_seyua_1797290305.png",
+    "perfis/lauren/fotos/ComfyUI_temp_osiza_00001_iaelb_1797288900.jpg",
+    "perfis/lauren/fotos/FaceSwap_00002_sppac_1797195325.png"
+   ],
+   "captions": [
+    "POV: Você chegou em casa e eu tô esperando assim... o que vc faz primeiro? 😈",
+    "Duvido vc adivinhar o que eu tô pensando agora... 🤭 🔗 na b10",
+    "Mó carinha de santa, né? Mas cê não tem noção da minha mente... 🤫",
+    "Tô carente, quem vem me dar um beijo aqui em casa hoje? 🥺👄",
+    "Ele pediu pra eu n fazer barulho, mas eu sou impossível... 😈 🔗 na b10",
+    "Seu p_4l tem veia ou vc é liso assim mesmo? 🗣️👀",
+    "Vou te deixar doidinho com esse look, tá preparado? 🔥 🔗 na b10",
+    "Amor, tô sem sono... faz uma massagem em mim? 🤭✨",
+    "Todo mundo acha que eu sou patricinha, mas vc viu o que tem no meu 🔗 na b10?",
+    "Vem cá, vc prefere carinho ou quer que eu seja bem safadinha? 😈🔥",
+    "A conversa só fica boa quando vc começa a digitar com uma mão só 🤭",
+    "O que vc faria comigo se estivéssemos sozinhos por 30 minutos? 😈 🔗 na B10",
+    "Duvido vc adivinhar o que eu tô pensando agora enquanto tiro essa foto 👀",
+    "POV: vc chegou em casa e me achou assim, o que vc faz primeiro? 👄",
+    "Não conta pra ninguém, mas eu gosto quando vc é mandão assim 🙈",
+    "Eu depois do menin0 ter feito minh4 b0c@ de 🐸 👅",
+    "Se vc fosse meu por uma noite, qual seria a primeira regra? 🔥 🔗 na B10",
+    "Todo mundo acha que sou patricinha, mas vc não faz ideia do que eu gosto entre quatro paredes 😈",
+    "Não grita, tem gente aqui na sala, tá? 🤫 🔗 na B10",
+    "O que vc faz quando me vê assim e não pode encostar? 🥺"
+   ],
+   "pair_mode": "aleatorio",
+   "items": [
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/FaceSwap_00002_sppac_1797195325.png",
+     "caption": "Ele pediu pra eu n fazer barulho, mas eu sou impossível... 😈 🔗 na b10",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Ele pediu pra eu n fazer barulho, mas eu sou impossível... 😈 🔗 na b10",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/ComfyUI_temp_xzhsd_00001_oqxfk_1797300564.jpg",
+     "caption": "POV: Você chegou em casa e eu tô esperando assim... o que vc faz primeiro? 😈",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "POV: Você chegou em casa e eu tô esperando assim... o que vc faz primeiro? 😈",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/ComfyUI_temp_osiza_00001_iaelb_1797288900.jpg",
+     "caption": "Tô carente, quem vem me dar um beijo aqui em casa hoje? 🥺👄",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Tô carente, quem vem me dar um beijo aqui em casa hoje? 🥺👄",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/FaceSwap_00001_seyua_1797290305.png",
+     "caption": "Seu p_4l tem veia ou vc é liso assim mesmo? 🗣️👀",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Seu p_4l tem veia? 🗣️👀",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      },
+      {
+       "text": "Homens, respondam:",
+       "offset_x": 0.0,
+       "offset_y": -0.31685513771186435,
+       "font_scale": 0.7319540077683615,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/FaceSwap_00002_sppac_1797195325.png",
+     "caption": "Todo mundo acha que eu sou patricinha, mas vc viu o que tem no meu 🔗 na b10?",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Todo mundo acha que eu sou patricinha, mas vc viu o que tem no meu 🔗 na b10?",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/ComfyUI_temp_xzhsd_00001_oqxfk_1797300564.jpg",
+     "caption": "Amor, tô sem sono... faz uma massagem em mim? 🤭✨",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Amor, tô sem sono... faz uma massagem em mim? 🤭✨",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/ComfyUI_temp_osiza_00001_iaelb_1797288900.jpg",
+     "caption": "Vem cá, vc prefere carinho ou quer que eu seja bem safadinha? 😈🔥",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Vem cá, vc prefere carinho ou quer que eu seja bem safadinha? 😈🔥",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/FaceSwap_00001_seyua_1797290305.png",
+     "caption": "Vou te deixar doidinho com esse look, tá preparado? 🔥 🔗 na b10",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Vou te deixar doidinho com esse look, tá preparado? 🔥 🔗 na b10",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/FaceSwap_00002_sppac_1797195325.png",
+     "caption": "Mó carinha de santa, né? Mas cê não tem noção da minha mente... 🤫",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Mó carinha de santa, né? Mas cê não tem noção da minha mente... 🤫",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    },
+    {
+     "audio": "",
+     "image": "perfis/lauren/fotos/ComfyUI_temp_xzhsd_00001_oqxfk_1797300564.jpg",
+     "caption": "Duvido vc adivinhar o que eu tô pensando agora... 🤭 🔗 na b10",
+     "duration_mode": "audio",
+     "fixed_duration": 5.0,
+     "fit": "cover",
+     "kenburns": false,
+     "photo_adj": {
+      "scale": 1.1017136740819218,
+      "rotation": 0.0,
+      "offset_x": 0.0,
+      "offset_y": -0.018584480932203384,
+      "flip_h": false,
+      "flip_v": false,
+      "hue": 0.0,
+      "saturation": 1.0,
+      "lightness": 0.0,
+      "contrast": 1.0,
+      "brightness": 0.0
+     },
+     "text_blocks": [
+      {
+       "text": "Duvido vc adivinhar o que eu tô pensando agora... 🤭 🔗 na b10",
+       "offset_x": 0.0,
+       "offset_y": 0.13496954449152548,
+       "font_scale": 0.65,
+       "color": [
+        255,
+        255,
+        255
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "reels": []
+}

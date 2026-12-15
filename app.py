@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressBar,
-    QButtonGroup,
     QPushButton,
     QRadioButton,
     QScrollArea,

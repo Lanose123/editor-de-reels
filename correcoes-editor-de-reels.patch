@@ -1,0 +1,116 @@
+From 5ea09ffd259db51caf431037f93b984aacea41ec Mon Sep 17 00:00:00 2001
+From: Claude Dev <dev@editor-de-reels.local>
+Date: Tue, 15 Dec 2026 21:41:28 +0000
+Subject: [PATCH 1/3] fix: remove import duplicado de QButtonGroup e tipagem de
+ _features
+
+---
+ app.py    | 1 -
+ emojis.py | 3 ++-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/app.py b/app.py
+index 1130306..0a45730 100644
+--- a/app.py
++++ b/app.py
+@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
+     QMainWindow,
+     QMessageBox,
+     QProgressBar,
+-    QButtonGroup,
+     QPushButton,
+     QRadioButton,
+     QScrollArea,
+diff --git a/emojis.py b/emojis.py
+index 5647acf..e359ae4 100644
+--- a/emojis.py
++++ b/emojis.py
+@@ -31,6 +31,7 @@ def all_emojis() -> list[str]:
+ # ---------- reconhecimento ----------
+ 
+ _BANK: dict | None = None
++_BANK_FONT_KEY = None
+ _SIZE = 32
+ 
+ 
+@@ -53,7 +54,7 @@ def _grad_hist(g: np.ndarray, cells: int = 4, bins: int = 8) -> np.ndarray:
+     return h / (np.linalg.norm(h) + 1e-6)
+ 
+ 
+-def _features(rgba: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
++def _features(rgba: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+     """Imagem RGBA quadrada -> (forma: bordas por região, cores 8x8)."""
+     import cv2
+ 
+-- 
+2.43.0
+
+
+From 861d73774a867a07337cdbefb12932856245df8b Mon Sep 17 00:00:00 2001
+From: Claude Dev <dev@editor-de-reels.local>
+Date: Tue, 15 Dec 2026 21:41:37 +0000
+Subject: [PATCH 2/3] fix: cache de banco de emojis invalida quando a fonte
+ muda
+
+---
+ emojis.py | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/emojis.py b/emojis.py
+index e359ae4..f17037c 100644
+--- a/emojis.py
++++ b/emojis.py
+@@ -109,14 +109,16 @@ def _render(e: str, font) -> np.ndarray | None:
+ 
+ 
+ def _bank(emoji_font) -> dict:
+-    global _BANK
+-    if _BANK is None:
++    global _BANK, _BANK_FONT_KEY
++    key = (getattr(emoji_font, "path", None), getattr(emoji_font, "size", None))
++    if _BANK is None or _BANK_FONT_KEY != key:
+         bank = {}
+         for e in all_emojis():
+             arr = _render(e, emoji_font)
+             if arr is not None:
+                 bank[e] = _features(arr)
+         _BANK = bank
++        _BANK_FONT_KEY = key
+     return _BANK
+ 
+ 
+-- 
+2.43.0
+
+
+From bc6541e3b955ac24d85ab487dbd89e4fb611e019 Mon Sep 17 00:00:00 2001
+From: Claude Dev <dev@editor-de-reels.local>
+Date: Tue, 15 Dec 2026 21:44:51 +0000
+Subject: [PATCH 3/3] =?UTF-8?q?fix:=20corrige=20espelhamento/caleidosc?=
+ =?UTF-8?q?=C3=B3pio=20ao=20escalar=20foto=20(warpAffine=20com=20preto=20e?=
+ =?UTF-8?q?m=20vez=20de=20BORDER=5FREFLECT=5F101)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ photo_editor.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/photo_editor.py b/photo_editor.py
+index d708f43..0055e7e 100644
+--- a/photo_editor.py
++++ b/photo_editor.py
+@@ -56,7 +56,8 @@ def apply_photo_adjustments(
+         base = cv2.warpAffine(
+             base, m, (out_w, out_h),
+             flags=cv2.INTER_LINEAR,
+-            borderMode=cv2.BORDER_REFLECT_101,
++            borderMode=cv2.BORDER_CONSTANT,
++            borderValue=(0, 0, 0),
+         )
+ 
+     # Coloração HSL (BGR -> HLS no OpenCV: H in [0..179], L in [0..255], S in [0..255])
+-- 
+2.43.0
+
