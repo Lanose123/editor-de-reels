@@ -279,6 +279,9 @@ def render_batch_item(
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> Path:
+    if not (shutil.which(core.FFMPEG) or Path(core.FFMPEG).is_file()):
+        raise RuntimeError("ffmpeg não encontrado no PATH. Instale o ffmpeg (ex.: sudo dnf install ffmpeg).")
+
     has_audio = bool(item.audio and Path(item.audio).exists())
     dur = item.fixed_duration if (item.duration_mode == "fixed" or not has_audio) else probe_audio_duration(item.audio)
     dur = max(0.5, float(dur))
@@ -289,22 +292,26 @@ def render_batch_item(
     try:
         still_png = tmp_dir / "frame.png"
         frame = preview_batch_item(item, wm=wm, width=width, height=height)
-        cv2.imwrite(str(still_png), frame)
+        if not cv2.imwrite(str(still_png), frame):
+            raise RuntimeError("Falha ao gravar frame temporário para exportação.")
 
         raw_mp4 = tmp_dir / "raw.mp4"
-        cmd = [core.FFMPEG, "-y", "-v", "error", "-loop", "1", "-i", str(still_png)]
-        has_audio = bool(item.audio and Path(item.audio).exists())
+        if item.kenburns:
+            cmd = [core.FFMPEG, "-y", "-v", "error", "-i", str(still_png)]
+        else:
+            cmd = [core.FFMPEG, "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-i", str(still_png)]
         if has_audio:
-            cmd += ["-i", item.audio]
-        cmd += ["-t", f"{dur:.3f}"]
+            cmd += ["-i", str(item.audio)]
+        cmd += ["-map", "0:v:0"]
+        if has_audio:
+            cmd += ["-map", "1:a:0?"]
         if item.kenburns:
             total_f = max(1, int(round(dur * fps)))
             cmd += [
                 "-vf",
                 f"zoompan=z='min(zoom+0.0008,1.08)':d={total_f}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps}",
             ]
-        else:
-            cmd += ["-r", str(fps)]
+        cmd += ["-t", f"{dur:.3f}"]
         cmd += core.encode_args(clean=clean)
         if has_audio:
             cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
@@ -312,9 +319,9 @@ def render_batch_item(
 
         if cancel_cb and cancel_cb():
             raise core.Cancelled()
-        res = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
         if res.returncode != 0:
-            raise RuntimeError(res.stderr.strip() or "Falha ao gerar vídeo em lote.")
+            raise RuntimeError(res.stderr.strip() or f"ffmpeg retornou código {res.returncode}.")
 
         if progress_cb:
             progress_cb(0.85)

@@ -1837,15 +1837,15 @@ def preview(job: Job, t: float, wm: Watermark | None = None, photo_cache: dict[s
 
 
 def video_encoder() -> list[str]:
-    """Escolhe o codificador H.264 mais rápido disponível nesta máquina."""
+    """Escolhe o codificador de vídeo mais rápido disponível nesta máquina (incluindo fallback p/ Fedora ffmpeg-free)."""
     global _ENCODER_CACHE
     if _ENCODER_CACHE is not None:
         return list(_ENCODER_CACHE)
-    if os.environ.get("EDITOR_REELS_CPU") == "1":
-        _ENCODER_CACHE = _encoder_opts("libx264")
-        return list(_ENCODER_CACHE)
 
-    for enc in _HW_ENCODERS:
+    sw_fallbacks = ("libx264", "libopenh264", "mpeg4")
+    candidates = sw_fallbacks if os.environ.get("EDITOR_REELS_CPU") == "1" else (*_HW_ENCODERS, *sw_fallbacks)
+
+    for enc in candidates:
         opts = _encoder_opts(enc)
         cmd = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.3", *opts, "-f", "null", "-"]
         try:
@@ -1866,6 +1866,10 @@ def _encoder_opts(enc: str, crf: int = 19) -> list[str]:
         return ["-c:v", "h264_qsv", "-preset", "faster", "-global_quality", str(crf), "-pix_fmt", "nv12"]
     if enc == "h264_amf":
         return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf), "-pix_fmt", "yuv420p"]
+    if enc == "libopenh264":
+        return ["-c:v", "libopenh264", "-b:v", "6M", "-pix_fmt", "yuv420p"]
+    if enc == "mpeg4":
+        return ["-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p"]
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
 
 
@@ -1941,7 +1945,7 @@ def clean_video(src: str | Path, dst: str | Path) -> None:
     dst_p = Path(dst)
     dst_p.parent.mkdir(parents=True, exist_ok=True)
     codec = probe_codec(src)
-    cmd = [
+    base_cmd = [
         FFMPEG, "-y", "-v", "error", "-i", str(src),
         "-map", "0:v:0", "-map", "0:a?",
         "-c", "copy",
@@ -1951,10 +1955,10 @@ def clean_video(src: str | Path, dst: str | Path) -> None:
         "-metadata:s:a", "handler_name=",
         "-movflags", "+faststart",
     ]
-    if codec == "h264":
-        cmd += ["-bsf:v", "filter_units=remove_types=6"]
-    cmd.append(str(dst_p))
+    cmd = [*base_cmd, "-bsf:v", "filter_units=remove_types=6", str(dst_p)] if codec == "h264" else [*base_cmd, str(dst_p)]
     res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+    if res.returncode != 0 and codec == "h264":
+        res = subprocess.run([*base_cmd, str(dst_p)], capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
     if res.returncode != 0:
         raise RuntimeError(res.stderr or "ffmpeg falhou")
     exiftool_clean(dst_p)

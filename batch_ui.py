@@ -836,23 +836,54 @@ class BatchCreatePage(QWidget):
 
     def _export_all(self) -> None:
         if not self.items:
+            QMessageBox.warning(self, "Fila vazia", "Monte a fila antes de exportar.")
             return
         out_dir = QFileDialog.getExistingDirectory(self, "Pasta de saída")
         if not out_dir:
             return
-        self.btn_export.setEnabled(False)
-        self.prog.setMaximum(len(self.items))
-        self.prog.setValue(0)
+        items_snapshot = list(self.items)
+        total = len(items_snapshot)
         clean = self.clean_cb.isChecked()
+        self.btn_export.setEnabled(False)
+        self.prog.setMaximum(total)
+        self.prog.setValue(0)
+        self.fold_lbl.setText(f"⏳ Exportando 0/{total}…")
+
+        w: ui_common.Worker | None = None
 
         def run_all() -> int:
-            for idx, it in enumerate(self.items, 1):
+            for idx, it in enumerate(items_snapshot, 1):
                 dst = Path(out_dir) / f"reel_lote_{idx:03d}.mp4"
                 batch_create.render_batch_item(it, dst, clean=clean)
-            return len(self.items)
+                if w is not None:
+                    w.signals.progress.emit(float(idx))
+            return total
 
         w = ui_common.Worker(run_all)
-        w.signals.done.connect(lambda n: (self.prog.setValue(n), self.btn_export.setEnabled(True),
-                                         QMessageBox.information(self, "Concluído", f"{n} vídeos gerados!")))
-        w.signals.failed.connect(lambda err: (self.btn_export.setEnabled(True), QMessageBox.warning(self, "Erro", err)))
+        self._active_workers.append(w)
+
+        def _cleanup() -> None:
+            if w in self._active_workers:
+                self._active_workers.remove(w)
+            self.btn_export.setEnabled(True)
+
+        def _prog(val: float) -> None:
+            done = int(val)
+            self.prog.setValue(done)
+            self.fold_lbl.setText(f"⏳ Exportando {done}/{total}…")
+
+        def _done(n: int) -> None:
+            _cleanup()
+            self.prog.setValue(n)
+            self.fold_lbl.setText(f"✓ {n} vídeos exportados em {out_dir}")
+            QMessageBox.information(self, "Concluído", f"{n} vídeos gerados em:\n{out_dir}")
+
+        def _fail(err: str) -> None:
+            _cleanup()
+            self.fold_lbl.setText("Erro ao exportar.")
+            QMessageBox.warning(self, "Erro na exportação", err)
+
+        w.signals.progress.connect(_prog)
+        w.signals.done.connect(_done)
+        w.signals.failed.connect(_fail)
         self.pool.start(w)
