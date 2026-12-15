@@ -26,6 +26,15 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
 @dataclass
+class TextBlock:
+    text: str = ""
+    offset_x: float = 0.0
+    offset_y: float = -0.08
+    font_scale: float = 1.0
+    color: tuple[int, int, int] = (255, 255, 255)
+
+
+@dataclass
 class BatchItem:
     audio: str = ""
     image: str = ""
@@ -34,10 +43,16 @@ class BatchItem:
     fixed_duration: float = 5.0
     fit: str = "cover"
     kenburns: bool = False
-    text_offset_x: float = 0.0  # -0.5 a 0.5 da largura
-    text_offset_y: float = 0.0  # -0.5 a 0.5 da altura
+    text_offset_x: float = 0.0  # legado / compatibilidade
+    text_offset_y: float = 0.0
+    text_blocks: list[TextBlock] = field(default_factory=list)
     photo_adj: photo_editor.PhotoAdjustments = field(default_factory=photo_editor.PhotoAdjustments)
     text: core.TextSettings = field(default_factory=lambda: core.TextSettings(mode="write"))
+
+    def ensure_blocks(self) -> list[TextBlock]:
+        if not self.text_blocks and self.caption.strip():
+            self.text_blocks = [TextBlock(text=self.caption, offset_x=self.text_offset_x, offset_y=-0.08 + self.text_offset_y, font_scale=self.text.font_scale)]
+        return self.text_blocks
 
 
 def list_builtin_audios() -> list[str]:
@@ -138,28 +153,31 @@ def preview_batch_item(
 
     bgr = core.load_photo(item.image) if item.image and Path(item.image).exists() else np.zeros((height, width, 3), dtype=np.uint8)
     frame = photo_editor.apply_photo_adjustments(bgr, item.photo_adj, width, height, fit_mode=item.fit)
-    item.text.mode = "write"
-    wrapped = _wrap_responsive(item.caption, max_chars=24)
-    item.text.phrase = wrapped
-    if wrapped.strip():
-        font_px = max(20, int(height * 0.042 * item.text.font_scale))
-        font = core._font(font_px)
-        stroke = max(2, int(font_px * 0.08))
+    blocks = item.ensure_blocks()
+    if blocks:
         layer_pil = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(layer_pil)
-        cx = width * (0.5 + item.text_offset_x)
-        cy = height * (0.42 + item.text_offset_y)
-        draw.multiline_text(
-            (cx, cy),
-            wrapped,
-            font=font,
-            fill=(255, 255, 255, 255),
-            stroke_width=stroke,
-            stroke_fill=(0, 0, 0, 255),
-            anchor="mm",
-            align="center",
-            spacing=max(6, int(font_px * 0.22)),
-        )
+        for blk in blocks:
+            wrapped = _wrap_responsive(blk.text, max_chars=24)
+            if not wrapped.strip():
+                continue
+            font_px = max(20, int(height * 0.042 * blk.font_scale))
+            font = core._font(font_px)
+            stroke = max(2, int(font_px * 0.08))
+            cx = width * (0.5 + blk.offset_x)
+            cy = height * (0.5 + blk.offset_y)
+            r, g, b = blk.color
+            draw.multiline_text(
+                (cx, cy),
+                wrapped,
+                font=font,
+                fill=(r, g, b, 255),
+                stroke_width=stroke,
+                stroke_fill=(0, 0, 0, 255),
+                anchor="mm",
+                align="center",
+                spacing=max(6, int(font_px * 0.22)),
+            )
         rgba = np.asarray(layer_pil)
         bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
         frame = core.apply_layer(frame, bgra)
