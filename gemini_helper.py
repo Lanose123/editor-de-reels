@@ -11,7 +11,24 @@ import ig_skills
 import profiles
 import ui_common
 
-GEMINI_MODEL = "gemini-2.5-flash"
+AVAILABLE_MODELS = [
+    ("Gemini 3.8 Flash", "gemini-3.8-flash"),
+    ("Gemini 3.6 Flash", "gemini-3.6-flash"),
+    ("Gemini 3.5 Flash Lite", "gemini-3.5-flash-lite"),
+    ("Gemini 3.1 Flash Lite", "gemini-3.1-flash-lite"),
+]
+GEMINI_MODEL = "gemini-3.6-flash"
+
+
+def get_model() -> str:
+    cfg = ui_common.load_config()
+    return (cfg.get("gemini_model") or GEMINI_MODEL).strip()
+
+
+def set_model(model_id: str) -> None:
+    cfg = ui_common.load_config()
+    cfg["gemini_model"] = model_id.strip()
+    ui_common.save_config(cfg)
 
 
 def get_api_key() -> str:
@@ -29,7 +46,8 @@ def _call_gemini(prompt: str, api_key: str | None = None) -> str:
     key = (api_key or get_api_key()).strip()
     if not key:
         raise RuntimeError("Chave da API do Gemini não configurada. Adicione em ⚙ Config AI.")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={key}"
+    model = get_model()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.9},

@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -54,6 +55,19 @@ class AIConfigPage(QWidget):
         api_row.addWidget(btn_save_key)
         api_row.addWidget(btn_test)
         ac.addLayout(api_row)
+
+        self.model_combo = QComboBox()
+        for label, mid in gemini_helper.AVAILABLE_MODELS:
+            self.model_combo.addItem(label, mid)
+        cur_m = gemini_helper.get_model()
+        idx_m = self.model_combo.findData(cur_m)
+        if idx_m >= 0:
+            self.model_combo.setCurrentIndex(idx_m)
+        self.model_combo.currentIndexChanged.connect(
+            lambda: gemini_helper.set_model(self.model_combo.currentData())
+        )
+        ac.addWidget(QLabel("Modelo Gemini"))
+        ac.addWidget(self.model_combo)
         lay.addWidget(api_card)
 
         self.lbl_model = QLabel("Configuração da IA da Modelo: (nenhum perfil)")
