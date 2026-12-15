@@ -29,12 +29,14 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressBar,
+    QButtonGroup,
     QPushButton,
     QRadioButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
     QSplitter,
+    QStackedWidget,
     QTabWidget,
     QTextEdit,
     QToolButton,
@@ -44,8 +46,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import ai_config_ui
+import batch_ui
 import core
 import emojis
+import profile_dialog
 import projeto
 from ui_common import (
     ACCENT,
@@ -602,12 +607,15 @@ class Main(QMainWindow):
 
         root.addWidget(self._build_sidebar())
 
+        self.stack = QStackedWidget()
+        root.addWidget(self.stack, 1)
+
         page = QWidget()
         page.setObjectName("page")
         page_lay = QVBoxLayout(page)
         page_lay.setContentsMargins(18, 16, 18, 14)
         page_lay.setSpacing(12)
-        root.addWidget(page, 1)
+        self.stack.addWidget(page)
 
         # Header
         hdr = QHBoxLayout()
@@ -1037,6 +1045,21 @@ class Main(QMainWindow):
         self._setup_shortcuts()
         self._sync_mode_boxes()
 
+        self.batch_page = batch_ui.BatchCreatePage()
+        self.profile_page = profile_dialog.ProfilePage()
+        self.ai_config_page = ai_config_ui.AIConfigPage()
+        self.stack.addWidget(self.batch_page)
+        self.stack.addWidget(self.profile_page)
+        self.stack.addWidget(self.ai_config_page)
+
+        self.profile_page.profile_updated.connect(self.set_active_profile)
+        self.ai_config_page.config_saved.connect(self.set_active_profile)
+
+    def set_active_profile(self, prof) -> None:
+        self.batch_page.set_profile(prof)
+        self.profile_page.set_profile(prof)
+        self.ai_config_page.set_profile(prof)
+
     def _build_sidebar(self) -> QFrame:
         sb = QFrame()
         sb.setObjectName("sidebar")
@@ -1065,11 +1088,22 @@ class Main(QMainWindow):
         lay.addLayout(brand_row)
         lay.addSpacing(8)
 
-        nav_btn = QPushButton("  🖼   Trocar foto")
-        nav_btn.setObjectName("nav")
-        nav_btn.setCheckable(True)
-        nav_btn.setChecked(True)
-        lay.addWidget(nav_btn)
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        nav_items = [
+            ("  🖼   Trocar foto", 0),
+            ("  🎬   Criar em lote", 1),
+            ("  👤   Perfil da Modelo", 2),
+            ("  ⚙   Config AI", 3),
+        ]
+        for label, idx in nav_items:
+            b = QPushButton(label)
+            b.setObjectName("nav")
+            b.setCheckable(True)
+            b.setChecked(idx == 0)
+            b.clicked.connect(lambda _=False, i=idx: self.stack.setCurrentIndex(i))
+            self._nav_group.addButton(b, idx)
+            lay.addWidget(b)
 
         lay.addStretch()
 
@@ -2523,6 +2557,9 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
     win = Main()
+    dlg = profile_dialog.ProfileDialog()
+    if dlg.exec() == profile_dialog.QDialog.DialogCode.Accepted and dlg.selected_profile:
+        win.set_active_profile(dlg.selected_profile)
     win.show()
     for arg in sys.argv[1:]:
         p = Path(arg)

@@ -1,0 +1,146 @@
+"""Perfis de modelos e configuração de IA por modelo.
+
+Cada modelo tem sua pasta em `perfis/<slug>/` com `perfil.json`, fotos anexadas
+e áudios favoritos, além do `AIConfig` (opções marcáveis + textos livres + voice).
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent
+PERFIS_DIR = RAIZ / "perfis"
+
+ARCHETYPE_OPTIONS = [
+    "Gótica", "Nerd / Gamer", "Fitness", "Patricinha", "Alternativa",
+    "Luxo / Sugar", "Caseira / Natural", "Cosplay", "E-girl", "Milf / Madura",
+]
+TONE_OPTIONS = [
+    "Provocante", "Misterioso", "Fofo / Meigo", "Humor ácido",
+    "Direto / Confiante", "Storytelling", "Desabafo / Íntimo", "Curiosidade",
+]
+CTA_OPTIONS = [
+    "Link na bio", "Comentar palavra-chave", "Chamar na DM",
+    "Salvar o vídeo", "Seguir para parte 2", "Sem CTA explícito",
+]
+LENGTH_OPTIONS = [
+    "Curta (impacto 1 linha)", "Média (2-3 linhas)", "Pergunta aberta",
+]
+
+
+def _slugify(name: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip().lower()).strip("-")
+    return s or "modelo"
+
+
+@dataclass
+class AIConfig:
+    archetypes: list[str] = field(default_factory=list)
+    tones: list[str] = field(default_factory=list)
+    cta_styles: list[str] = field(default_factory=list)
+    caption_lengths: list[str] = field(default_factory=lambda: ["Curta (impacto 1 linha)"])
+    persona_notes: str = ""
+    target_audience: str = ""
+    must_include: str = ""
+    avoid_words: str = ""
+    extra_instructions: str = ""
+
+
+@dataclass
+class ModelProfile:
+    id: str
+    name: str
+    niche_style: str = ""
+    notes: str = ""
+    photos: list[str] = field(default_factory=list)
+    audios: list[str] = field(default_factory=list)
+    ai_config: AIConfig = field(default_factory=AIConfig)
+    default_text_style: dict = field(default_factory=dict)
+
+    @property
+    def folder(self) -> Path:
+        return PERFIS_DIR / self.id
+
+
+def list_profiles(base_dir: Path = PERFIS_DIR) -> list[ModelProfile]:
+    if not base_dir.exists():
+        return []
+    out: list[ModelProfile] = []
+    for p in sorted(base_dir.iterdir()):
+        cfg = p / "perfil.json"
+        if p.is_dir() and cfg.exists():
+            try:
+                out.append(load_profile(p.name, base_dir=base_dir))
+            except Exception:
+                continue
+    return out
+
+
+def create_profile(name: str, niche_style: str = "", base_dir: Path = PERFIS_DIR) -> ModelProfile:
+    base_dir.mkdir(parents=True, exist_ok=True)
+    slug = _slugify(name)
+    cand = slug
+    i = 2
+    while (base_dir / cand).exists():
+        cand = f"{slug}-{i}"
+        i += 1
+    prof = ModelProfile(id=cand, name=name.strip() or cand, niche_style=niche_style.strip())
+    (base_dir / cand / "fotos").mkdir(parents=True, exist_ok=True)
+    (base_dir / cand / "audios").mkdir(parents=True, exist_ok=True)
+    save_profile(prof, base_dir=base_dir)
+    return prof
+
+
+def load_profile(profile_id: str, base_dir: Path = PERFIS_DIR) -> ModelProfile:
+    cfg = base_dir / profile_id / "perfil.json"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    ai_raw = data.get("ai_config") or {}
+    ai = AIConfig(**{k: v for k, v in ai_raw.items() if k in AIConfig.__dataclass_fields__})
+    return ModelProfile(
+        id=data.get("id", profile_id),
+        name=data.get("name", profile_id),
+        niche_style=data.get("niche_style", ""),
+        notes=data.get("notes", ""),
+        photos=list(data.get("photos", [])),
+        audios=list(data.get("audios", [])),
+        ai_config=ai,
+        default_text_style=dict(data.get("default_text_style", {})),
+    )
+
+
+def save_profile(profile: ModelProfile, base_dir: Path = PERFIS_DIR) -> None:
+    folder = base_dir / profile.id
+    folder.mkdir(parents=True, exist_ok=True)
+    data = asdict(profile)
+    (folder / "perfil.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def delete_profile(profile_id: str, base_dir: Path = PERFIS_DIR) -> None:
+    folder = base_dir / profile_id
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+def attach_files(profile: ModelProfile, paths: list[str], kind: str, base_dir: Path = PERFIS_DIR) -> list[str]:
+    """Copia fotos ou áudios para a pasta do perfil e atualiza o perfil.json."""
+    sub = "fotos" if kind == "photos" else "audios"
+    dest_dir = base_dir / profile.id / sub
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target_list = profile.photos if kind == "photos" else profile.audios
+    added: list[str] = []
+    for src_str in paths:
+        src = Path(src_str)
+        if not src.exists():
+            continue
+        dst = dest_dir / src.name
+        if dst.resolve() != src.resolve():
+            shutil.copy2(src, dst)
+        dst_s = str(dst)
+        if dst_s not in target_list:
+            target_list.append(dst_s)
+            added.append(dst_s)
+    save_profile(profile, base_dir=base_dir)
+    return added
