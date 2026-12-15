@@ -126,7 +126,7 @@ QPushButton {{
     background: {SURF2};
     border: 1px solid {BORDER};
     border-radius: 7px;
-    padding: 7px 12px;
+    padding: 6px 9px;
     font-weight: 600;
 }}
 QPushButton:hover {{
@@ -290,6 +290,38 @@ QProgressBar::chunk {{
     background: {ACCENT};
     border-radius: 4px;
 }}
+QLabel#badge_ok {{
+    background: rgba(63, 191, 127, 0.18);
+    color: {LIME};
+    border-radius: 9px;
+    padding: 2px 10px;
+    font-weight: 700;
+    font-size: 8.5pt;
+}}
+QLabel#badge_warn {{
+    background: rgba(242, 179, 61, 0.18);
+    color: {YELLOW};
+    border-radius: 9px;
+    padding: 2px 10px;
+    font-weight: 700;
+    font-size: 8.5pt;
+}}
+QLabel#badge_bad {{
+    background: rgba(239, 91, 91, 0.18);
+    color: {RED};
+    border-radius: 9px;
+    padding: 2px 10px;
+    font-weight: 700;
+    font-size: 8.5pt;
+}}
+QLabel#badge_neutral {{
+    background: {SURF2};
+    color: {MUTED};
+    border-radius: 9px;
+    padding: 2px 10px;
+    font-weight: 700;
+    font-size: 8.5pt;
+}}
 """
 
 
@@ -348,6 +380,25 @@ class Worker(QRunnable):
         except Exception as exc:
             traceback.print_exc()
             self.signals.failed.emit(str(exc))
+
+
+def badge(text: str, kind: str = "neutral") -> QLabel:
+    """Selo arredondado colorido (ex.: 'Pronto', 'Processando...', '92/100').
+
+    kind: "ok" (verde), "warn" (amarelo), "bad" (vermelho) ou "neutral" (cinza).
+    """
+    lbl = QLabel(text)
+    lbl.setObjectName(f"badge_{kind}" if kind in ("ok", "warn", "bad") else "badge_neutral")
+    return lbl
+
+
+def score_badge_kind(score: int, good: int = 70, ok: int = 40) -> str:
+    """Decide a cor do selo a partir de uma pontuação 0-100 (mais alto = melhor)."""
+    if score >= good:
+        return "ok"
+    if score >= ok:
+        return "warn"
+    return "bad"
 
 
 def card(title: str) -> tuple[QFrame, QVBoxLayout]:

@@ -589,7 +589,7 @@ class Main(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self._build_menubar()
-        self.setMinimumSize(920, 600)
+        self.setMinimumSize(1180, 680)
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -651,7 +651,7 @@ class Main(QMainWindow):
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(8)
         left_wrap = QWidget()
-        left_wrap.setMinimumWidth(220)
+        left_wrap.setMinimumWidth(270)
         left_wrap.setMaximumWidth(360)
         left_wrap.setLayout(left_col)
         body.addWidget(left_wrap)
@@ -805,7 +805,7 @@ class Main(QMainWindow):
         body.setStretchFactor(0, 1)
         body.setStretchFactor(1, 3)
         body.setStretchFactor(2, 1)
-        body.setSizes([240, 535, 350])
+        body.setSizes([270, 505, 350])
 
         self.settings_box = QWidget()
         self.settings_box.setEnabled(False)
