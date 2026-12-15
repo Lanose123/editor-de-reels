@@ -274,8 +274,17 @@ class BatchCreatePage(QWidget):
         for a in self.audios:
             self.aud_list.addItem(Path(a).name)
         self.img_list.clear()
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QListWidgetItem
+        self.img_list.setIconSize(QSize(36, 48))
         for i in self.images:
-            self.img_list.addItem(Path(i).name)
+            it = QListWidgetItem(Path(i).name)
+            try:
+                bgr = core.load_photo(i)
+                it.setIcon(ui_common.thumb_icon(bgr, 36, 48))
+            except Exception:
+                pass
+            self.img_list.addItem(it)
         self.cap_list.clear()
         for c in self.captions:
             self.cap_list.addItem(c)
