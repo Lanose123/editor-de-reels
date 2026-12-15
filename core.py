@@ -1458,42 +1458,105 @@ def _original_emoji(pool: list | None, ch: str) -> Image.Image | None:
 
 
 _EMOJI_FALLBACK = {"🫢": "😱", "🥹": "🥺", "🫣": "🙈", "🫠": "😅", "🫡": "👍", "🫶": "❤️", "🫦": "👄"}
+_EMOJI_IMG_CACHE: dict[str, Image.Image | None] = {}
+
+
+def _qt_render_emoji(cluster: str, size: int = 128) -> Image.Image | None:
+    """Renderiza emoji colorido via Qt6 (suporta COLRv1 no Fedora, CBDT no Ubuntu, Segoe UI Emoji e Apple Color Emoji)."""
+    try:
+        from PySide6.QtCore import QCoreApplication, Qt, QThread
+        from PySide6.QtGui import QFont, QImage, QPainter
+
+        app = QCoreApplication.instance()
+        if app is None or QThread.currentThread() != app.thread():
+            return None
+        dim = max(64, int(size * 1.45))
+        qimg = QImage(dim, dim, QImage.Format.Format_RGBA8888)
+        qimg.fill(Qt.GlobalColor.transparent)
+        p = QPainter(qimg)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        font = QFont()
+        font.setFamilies(["Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", "Twemoji Mozilla", "emoji"])
+        font.setPixelSize(size)
+        p.setFont(font)
+        p.drawText(qimg.rect(), Qt.AlignmentFlag.AlignCenter, cluster)
+        p.end()
+
+        arr = np.frombuffer(qimg.constBits(), dtype=np.uint8).reshape((dim, dim, 4)).copy()
+        im = Image.fromarray(arr, mode="RGBA")
+        bb = im.getbbox()
+        if not bb:
+            return None
+        return im.crop(bb)
+    except Exception:
+        return None
 
 
 def _render_sys_emoji(cluster: str, efont) -> Image.Image | None:
-    from PIL import features
+    if cluster in _EMOJI_IMG_CACHE:
+        return _EMOJI_IMG_CACHE[cluster]
 
-    candidates = [cluster]
-    base = _emoji_base_key(cluster)
-    if not features.check("raqm") and base != cluster:
-        candidates = [base]
-    elif base != cluster:
-        candidates.append(base)
-    fb = _EMOJI_FALLBACK.get(base)
-    if fb:
-        candidates.append(fb)
-    for cand in candidates:
-        try:
-            tmp = Image.new("RGBA", (int(efont.size * 1.6), int(efont.size * 1.6)), (0, 0, 0, 0))
-            ImageDraw.Draw(tmp).text((0, 0), cand, font=efont, embedded_color=True)
-            bb = tmp.getbbox()
-            if not bb:
+    # 1) No Linux/Fedora (Noto-COLRv1) ou onde Qt6 estiver ativo, Qt6 renderiza emojis coloridos nativamente
+    qt_crop = _qt_render_emoji(cluster, size=128)
+    if qt_crop is not None:
+        arr = np.asarray(qt_crop)
+        if arr.size > 0 and int(np.ptp(arr[:, :, :3], axis=2).max()) > 0:
+            _EMOJI_IMG_CACHE[cluster] = qt_crop
+            return qt_crop
+
+    # 2) Fallback Pillow (Windows seguiemj.ttf / Ubuntu CBDT / headless)
+    if efont is not None:
+        from PIL import features
+
+        candidates = [cluster]
+        base = _emoji_base_key(cluster)
+        if not features.check("raqm") and base != cluster:
+            candidates = [base]
+        elif base != cluster:
+            candidates.append(base)
+        fb = _EMOJI_FALLBACK.get(base)
+        if fb:
+            candidates.append(fb)
+        for cand in candidates:
+            try:
+                tmp = Image.new("RGBA", (int(efont.size * 1.6), int(efont.size * 1.6)), (0, 0, 0, 0))
+                ImageDraw.Draw(tmp).text((0, 0), cand, font=efont, embedded_color=True)
+                bb = tmp.getbbox()
+                if not bb:
+                    continue
+                crop = tmp.crop(bb)
+                arr = np.asarray(crop)
+                if cand != candidates[-1] and int(np.ptp(arr[:, :, :3], axis=2).max()) == 0:
+                    continue
+                _EMOJI_IMG_CACHE[cluster] = crop
+                return crop
+            except Exception:
                 continue
-            crop = tmp.crop(bb)
-            arr = np.asarray(crop)
-            # Se a fonte não tem o glifo colorido (desenhou caixa tofu monocromática), tenta fallback
-            if cand != candidates[-1] and int(np.ptp(arr[:, :, :3], axis=2).max()) == 0:
-                continue
-            return crop
-        except Exception:
-            continue
+
+    # Se Qt6 desenhou monocromático mas ainda assim válido, usa ele em vez de espaço vazio
+    if qt_crop is not None:
+        _EMOJI_IMG_CACHE[cluster] = qt_crop
+        return qt_crop
     return None
+
+
+def prewarm_emojis(text: str) -> None:
+    """Pré-renderiza e guarda em cache (na thread principal) todos os emojis do texto antes de exportar em Worker."""
+    if not text:
+        return
+    efont = _emoji_font(96)
+    for seg, is_e in _segments(text):
+        if is_e:
+            for cluster in _emoji_clusters(seg):
+                if cluster not in _EMOJI_IMG_CACHE:
+                    _render_sys_emoji(cluster, efont)
 
 
 def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size: int,
                 pool: list | None = None) -> None:
     """Desenha emojis do tamanho da letra. Se o mesmo emoji estava no Reels original,
-    cola o recorte dele (desenho do iPhone); senão usa a fonte do sistema."""
+    cola o recorte dele (desenho do iPhone); senão usa o renderizador colorido (Qt6/sistema)."""
     for cluster in _emoji_clusters(seg):
         orig = _original_emoji(pool, cluster)
         if orig is not None:
@@ -1502,12 +1565,11 @@ def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size
             img.alpha_composite(orig, (int(x), int(base_y - target * 0.88)))
             x += size * 1.15
             continue
-        if efont is not None:
-            crop = _render_sys_emoji(cluster, efont)
-            if crop is not None:
-                target = int(size * 1.05)
-                crop = crop.resize((max(1, int(crop.width * target / max(1, crop.height))), target), Image.LANCZOS)
-                img.alpha_composite(crop, (int(x), int(base_y - target * 0.88)))
+        crop = _render_sys_emoji(cluster, efont)
+        if crop is not None:
+            target = int(size * 1.05)
+            crop = crop.resize((max(1, int(crop.width * target / max(1, crop.height))), target), Image.LANCZOS)
+            img.alpha_composite(crop, (int(x), int(base_y - target * 0.88)))
         x += size * 1.15
 
 

@@ -387,10 +387,13 @@ class BatchCreatePage(QWidget):
         self.sl_font.s.valueChanged.connect(self._on_text_edited)
         tl.addWidget(self.sl_font)
         row_tb = QHBoxLayout()
-        b_color = QPushButton("Cor do texto")
+        b_emoji = QPushButton("😀 Emojis")
+        b_emoji.clicked.connect(self._open_emoji_picker)
+        b_color = QPushButton("Cor")
         b_color.clicked.connect(self._pick_text_color)
-        b_del_blk = QPushButton("Remover bloco")
+        b_del_blk = QPushButton("Remover")
         b_del_blk.clicked.connect(self._remove_text_block)
+        row_tb.addWidget(b_emoji)
         row_tb.addWidget(b_color)
         row_tb.addWidget(b_del_blk)
         tl.addLayout(row_tb)
@@ -834,6 +837,29 @@ class BatchCreatePage(QWidget):
         dur_txt = f"{it.fixed_duration:.1f}s" if (it.duration_mode == "fixed" or not it.audio) else "áudio"
         self.fold_lbl.setText(f"9:16  •  {dur_txt}  •  Feed: {vis[:75]}" + ("…" if len(vis) > 75 or rest else ""))
 
+    def _open_emoji_picker(self) -> None:
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QGridLayout, QMenu, QWidgetAction
+        import emojis as _emojis
+
+        menu = QMenu(self)
+        box = QWidget()
+        grid = QGridLayout(box)
+        grid.setSpacing(4)
+        grid.setContentsMargins(8, 8, 8, 8)
+        quick = ["🔗", "🔥", "🙈", "🤭", "😈", "👀", "👄", "🥺", "🖤", "❤️‍🔥", "🗣️", "🐸", "🐍", "💦", "🍑", "👇", "😏", "🥵", "🤫", "🤣"]
+        all_e = quick + [e for e in _emojis.all_emojis() if e not in quick][:40]
+        for idx, em in enumerate(all_e):
+            b = QPushButton(em)
+            b.setFixedSize(34, 34)
+            b.setStyleSheet("QPushButton { font-size: 14pt; padding: 0; }")
+            b.clicked.connect(lambda _=False, ch=em: (self.txt_edit.insertPlainText(ch), menu.close()))
+            grid.addWidget(b, idx // 10, idx % 10)
+        act = QWidgetAction(menu)
+        act.setDefaultWidget(box)
+        menu.addAction(act)
+        menu.exec(QCursor.pos())
+
     def _export_all(self) -> None:
         if not self.items:
             QMessageBox.warning(self, "Fila vazia", "Monte a fila antes de exportar.")
@@ -842,6 +868,9 @@ class BatchCreatePage(QWidget):
         if not out_dir:
             return
         items_snapshot = list(self.items)
+        # Pré-aquece cache de emojis coloridos via Qt6 na thread principal antes de rodar o Worker
+        all_text = " ".join(b.text for it in items_snapshot for b in it.ensure_blocks())
+        core.prewarm_emojis(all_text)
         total = len(items_snapshot)
         clean = self.clean_cb.isChecked()
         self.btn_export.setEnabled(False)
