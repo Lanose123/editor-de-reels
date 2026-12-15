@@ -54,7 +54,7 @@ class DragPreviewLabel(QLabel):
         self.setMouseTracking(True)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(280, 480)
+        self.setMinimumSize(220, 390)
 
     def set_frame_pixmap(self, pix: QPixmap) -> None:
         self._raw_pix = pix
@@ -189,15 +189,17 @@ class BatchCreatePage(QWidget):
         root.setSpacing(0)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(1)
+        split.setChildrenCollapsible(False)
 
         # ==========================================================
         # COLUNA ESQUERDA: Painel de Mídia (#161922)
         # ==========================================================
         left = QFrame()
+        left.setMinimumWidth(240)
         left.setStyleSheet("QFrame { background: #161922; border: none; }")
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(12, 10, 12, 12)
-        ll.setSpacing(10)
+        ll.setContentsMargins(10, 10, 10, 10)
+        ll.setSpacing(8)
 
         media_tabs = QTabWidget()
         media_tabs.setObjectName("underline")
@@ -216,8 +218,8 @@ class BatchCreatePage(QWidget):
         self.img_list.setViewMode(QListView.ViewMode.IconMode)
         self.img_list.setResizeMode(QListView.ResizeMode.Adjust)
         self.img_list.setMovement(QListView.Movement.Static)
-        self.img_list.setIconSize(QSize(112, 148))
-        self.img_list.setGridSize(QSize(128, 174))
+        self.img_list.setIconSize(QSize(96, 128))
+        self.img_list.setGridSize(QSize(112, 152))
         self.img_list.setSpacing(6)
         self.img_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         ib = QHBoxLayout()
@@ -368,11 +370,11 @@ class BatchCreatePage(QWidget):
         # DIREITA: Inspetor (#161922) com Abas Segmented Pill
         # ==========================================================
         right = QFrame()
-        right.setMinimumWidth(310)
+        right.setMinimumWidth(260)
         right.setStyleSheet("QFrame { background: #161922; border: none; }")
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(14, 12, 14, 14)
-        rl.setSpacing(12)
+        rl.setContentsMargins(12, 10, 12, 12)
+        rl.setSpacing(10)
 
         insp_tabs = QTabWidget()
         insp_tabs.setObjectName("segmented")
@@ -472,7 +474,7 @@ class BatchCreatePage(QWidget):
         rl.addWidget(self.btn_export)
 
         split.addWidget(right)
-        split.setSizes([300, 480, 320])
+        split.setSizes([270, 450, 290])
         root.addWidget(split)
 
         for lw in (self.aud_list, self.cap_list, self.queue_list):

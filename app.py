@@ -589,7 +589,7 @@ class Main(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self._build_menubar()
-        self.setMinimumSize(1180, 680)
+        self.setMinimumSize(960, 600)
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -651,7 +651,7 @@ class Main(QMainWindow):
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(8)
         left_wrap = QWidget()
-        left_wrap.setMinimumWidth(270)
+        left_wrap.setMinimumWidth(230)
         left_wrap.setMaximumWidth(360)
         left_wrap.setLayout(left_col)
         body.addWidget(left_wrap)
@@ -1058,20 +1058,26 @@ class Main(QMainWindow):
         self.batch_page.set_profile(prof)
         self.profile_page.set_profile(prof)
         self.ai_config_page.set_profile(prof)
+        if hasattr(self, "sb_profile_lbl"):
+            if prof is not None:
+                st = f" • {prof.niche_style}" if prof.niche_style else ""
+                self.sb_profile_lbl.setText(f"👤 {prof.name}{st}")
+            else:
+                self.sb_profile_lbl.setText("👤 Sem perfil ativo")
 
     def _build_sidebar(self) -> QFrame:
         sb = QFrame()
         sb.setObjectName("sidebar")
-        sb.setFixedWidth(202)
+        sb.setFixedWidth(196)
         lay = QVBoxLayout(sb)
-        lay.setContentsMargins(14, 16, 14, 14)
-        lay.setSpacing(10)
+        lay.setContentsMargins(12, 14, 12, 12)
+        lay.setSpacing(8)
 
         brand_row = QHBoxLayout()
         logo = QLabel("▶")
-        logo.setFixedSize(38, 38)
+        logo.setFixedSize(36, 36)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo.setStyleSheet(f"background: {ACCENT}; border-radius: 10px; color: white; font-size: 18pt; font-weight: 700;")
+        logo.setStyleSheet(f"background: {ACCENT}; border-radius: 10px; color: white; font-size: 17pt; font-weight: 700;")
         brand_txt = QVBoxLayout()
         brand_txt.setSpacing(0)
         b1 = QLabel("Editor")
@@ -1084,7 +1090,15 @@ class Main(QMainWindow):
         brand_row.addLayout(brand_txt)
         brand_row.addStretch()
         lay.addLayout(brand_row)
-        lay.addSpacing(8)
+
+        self.sb_profile_lbl = QLabel("👤 Sem perfil ativo")
+        self.sb_profile_lbl.setStyleSheet(
+            "background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 8px; "
+            "color: #93C5FD; font-size: 8.5pt; font-weight: 600; padding: 5px 8px;"
+        )
+        self.sb_profile_lbl.setWordWrap(True)
+        lay.addWidget(self.sb_profile_lbl)
+        lay.addSpacing(4)
 
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
