@@ -366,9 +366,15 @@ class BatchCreatePage(QWidget):
         pl_in.setSpacing(2)
         b_center = QPushButton("Centralizar")
         b_center.clicked.connect(self._center_selected)
+        self.btn_sel_img = QPushButton("🖼 Imagem")
+        self.btn_sel_img.setCheckable(True)
+        self.btn_sel_img.setToolTip("Selecionar o campo de imagem para mover, redimensionar ou ajustar HSL")
+        self.btn_sel_img.clicked.connect(self._select_photo_field)
         b_add_txt = QPushButton("+ Texto")
+        b_add_txt.setToolTip("Adicionar e selecionar um bloco de texto")
         b_add_txt.clicked.connect(self._add_text_block)
         pl_in.addWidget(b_center)
+        pl_in.addWidget(self.btn_sel_img)
         pl_in.addWidget(b_add_txt)
         top_bar.addWidget(pill_frame)
 
@@ -439,9 +445,10 @@ class BatchCreatePage(QWidget):
         rl.setContentsMargins(12, 10, 12, 12)
         rl.setSpacing(10)
 
-        insp_tabs = QTabWidget()
-        insp_tabs.setObjectName("segmented")
-        insp_tabs.tabBar().setExpanding(True)
+        self.insp_tabs = QTabWidget()
+        self.insp_tabs.setObjectName("segmented")
+        self.insp_tabs.tabBar().setExpanding(True)
+        insp_tabs = self.insp_tabs
 
         # Tab Texto
         t_tab = QWidget()
@@ -896,6 +903,17 @@ class BatchCreatePage(QWidget):
         it.kenburns = self.kenburns_cb.isChecked()
         self._update_preview()
 
+    def _select_photo_field(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            self.btn_sel_img.setChecked(False)
+            return
+        self.preview_lbl.selected_kind = "photo"
+        self.btn_sel_img.setChecked(True)
+        self.insp_tabs.setCurrentIndex(1)
+        self.preview_lbl.update()
+        self._sync_inspector()
+        self.fold_lbl.setText("Campo selecionado: Imagem (arraste no canvas ou ajuste ao lado)")
+
     def _add_text_block(self) -> None:
         if not (0 <= self.current_idx < len(self.items)):
             return
@@ -904,6 +922,8 @@ class BatchCreatePage(QWidget):
         blocks.append(batch_create.TextBlock(text="Novo texto", offset_x=0.0, offset_y=0.18))
         self.preview_lbl.selected_kind = "text"
         self.preview_lbl.selected_block = len(blocks) - 1
+        self.btn_sel_img.setChecked(False)
+        self.insp_tabs.setCurrentIndex(0)
         self._sync_inspector()
         self._update_preview()
 
@@ -926,6 +946,11 @@ class BatchCreatePage(QWidget):
             self._update_preview()
 
     def _on_preview_select(self, kind: str, idx: int) -> None:
+        self.btn_sel_img.setChecked(kind == "photo")
+        if kind == "photo":
+            self.insp_tabs.setCurrentIndex(1)
+        else:
+            self.insp_tabs.setCurrentIndex(0)
         self._sync_inspector()
 
     def _on_preview_transform(self, kind: str, blk_idx: int, mode: str, dx: float, dy: float) -> None:
