@@ -128,7 +128,11 @@ def has_playwright() -> bool:
 
 
 class PlaywrightInstagramDriver:
-    """Driver persistente usando Playwright Chromium (`user_data_dir` isolado por sessão)."""
+    """Driver persistente usando Playwright Chromium (`user_data_dir` isolado por sessão).
+
+    Todas as chamadas ao Playwright rodam numa única thread dedicada para respeitar
+    a afinidade de thread do greenlet mesmo quando acionado por Workers do Qt.
+    """
 
     def __init__(
         self,
@@ -137,6 +141,9 @@ class PlaywrightInstagramDriver:
         block_heavy_media: bool = True,
         headless: bool = False,
     ) -> None:
+        import queue
+        import threading
+
         self.session_dir = Path(session_dir)
         self.session_dir.mkdir(parents=True, exist_ok=True)
         self.proxy_server = proxy_server.strip()
@@ -146,10 +153,52 @@ class PlaywrightInstagramDriver:
         self._ctx = None
         self._page = None
         self._uploading = False
+        self._cmd_q: queue.Queue = queue.Queue()
+        self._thread: threading.Thread | None = None
 
-    def ensure_open(self) -> None:
-        if self._page is not None:
+    def _ensure_thread(self) -> None:
+        import threading
+
+        if self._thread is not None and self._thread.is_alive():
             return
+
+        def _loop() -> None:
+            while True:
+                item = self._cmd_q.get()
+                if item is None:
+                    self._close_impl()
+                    break
+                fn, done_ev, box = item
+                try:
+                    box["res"] = fn()
+                except BaseException as exc:
+                    box["err"] = exc
+                finally:
+                    done_ev.set()
+
+        self._thread = threading.Thread(target=_loop, name="PlaywrightDriver", daemon=True)
+        self._thread.start()
+
+    def _call(self, fn):
+        import threading
+
+        self._ensure_thread()
+        ev = threading.Event()
+        box: dict = {}
+        self._cmd_q.put((fn, ev, box))
+        ev.wait()
+        if "err" in box:
+            raise box["err"]
+        return box.get("res")
+
+    def _ensure_open_impl(self) -> None:
+        if self._page is not None:
+            try:
+                if not self._page.is_closed():
+                    return
+            except Exception:
+                pass
+            self._close_impl()
         from playwright.sync_api import sync_playwright
 
         self._pw = sync_playwright().start()
@@ -172,21 +221,28 @@ class PlaywrightInstagramDriver:
                     route.continue_()
             self._page.route("**/*", _route_handler)
 
+    def ensure_open(self) -> None:
+        self._call(self._ensure_open_impl)
+
     def open_login(self) -> None:
-        self.ensure_open()
-        assert self._page is not None
-        self._page.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
+        def _do() -> None:
+            self._ensure_open_impl()
+            assert self._page is not None
+            self._page.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
+        self._call(_do)
 
     def check_session(self) -> tuple[bool, str]:
-        self.ensure_open()
-        assert self._page is not None
-        self._page.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
-        self._page.wait_for_timeout(1800)
-        txt = self._page.inner_text("body") if self._page.locator("body").count() else ""
-        ch = detect_challenge(self._page.url, txt)
-        if ch:
-            return False, ch
-        return True, "Sessão ativa no Instagram."
+        def _do() -> tuple[bool, str]:
+            self._ensure_open_impl()
+            assert self._page is not None
+            self._page.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
+            self._page.wait_for_timeout(1800)
+            txt = self._page.inner_text("body") if self._page.locator("body").count() else ""
+            ch = detect_challenge(self._page.url, txt)
+            if ch:
+                return False, ch
+            return True, "Sessão ativa no Instagram."
+        return self._call(_do)
 
     def _assert_safe(self) -> None:
         assert self._page is not None
@@ -206,7 +262,16 @@ class PlaywrightInstagramDriver:
         first_comment: str = "",
         status_cb: Callable[[str], None] | None = None,
     ) -> None:
-        self.ensure_open()
+        return self._call(lambda: self._upload_reel_impl(video_path, caption, first_comment, status_cb))
+
+    def _upload_reel_impl(
+        self,
+        video_path: str,
+        caption: str,
+        first_comment: str = "",
+        status_cb: Callable[[str], None] | None = None,
+    ) -> None:
+        self._ensure_open_impl()
         assert self._page is not None
         p = self._page
         self._uploading = True
@@ -324,7 +389,7 @@ class PlaywrightInstagramDriver:
         finally:
             self._uploading = False
 
-    def close(self) -> None:
+    def _close_impl(self) -> None:
         try:
             if self._ctx is not None:
                 self._ctx.close()
@@ -338,3 +403,11 @@ class PlaywrightInstagramDriver:
         self._ctx = None
         self._page = None
         self._pw = None
+
+    def close(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self._cmd_q.put(None)
+            self._thread.join(timeout=5)
+        else:
+            self._close_impl()
+        self._thread = None
