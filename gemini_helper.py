@@ -238,3 +238,61 @@ def recommend_batch_matches(
         except Exception:
             pass
     return {"combos": [], "dicas": [ig_skills.humanize_text(raw)]}
+
+
+def optimize_poster_queue(
+    profile: profiles.ModelProfile | None,
+    items: list[dict],
+) -> dict:
+    """Otimiza legendas e 1º comentário dos itens da fila do Postador com foco em alcance, conversão e baixo risco."""
+    prof_ctx = _profile_context(profile) if profile else "Modelo: padrão (sem perfil selecionado)"
+    rules_blk = _mandatory_rules_block(profile) if profile else (
+        "- USE EMOJIS UNICODE REAIS (ex.: 🔗, 🔥, 🙈, 🤭).\n"
+        "- Evite termos banidos/shadowban; prefira linguagem natural do Instagram BR."
+    )
+    refs = _sample_reference_phrases(10)
+    ref_block = f"EXEMPLOS REAIS DE REFERÊNCIA:\n{refs}\n\n" if refs else ""
+
+    payload_items = [
+        {"idx": i, "video": Path(str(it.get("video_path", ""))).name, "caption": it.get("caption", ""), "first_comment": it.get("first_comment", "")}
+        for i, it in enumerate(items)
+    ]
+    prompt = (
+        "Você é um estrategista de crescimento e conversão para Instagram Reels.\n"
+        "Otimize a legenda (caption) e o 1º comentário (first_comment) de cada vídeo abaixo para:\n"
+        "1) Aumentar retenção e comentários nos primeiros 125 caracteres da legenda;\n"
+        "2) Reduzir risco de shadowban (evite termos explícitos e 'link na bio' direto; prefira '🔗 l1nk na b1o' ou CTA sutil no 1º comentário);\n"
+        "3) Manter a voz e o nicho da modelo.\n\n"
+        f"PERFIL:\n{prof_ctx}\n\n"
+        f"REGRAS OBRIGATÓRIAS:\n{rules_blk}\n\n"
+        f"{ref_block}"
+        f"ITENS DA FILA:\n{json.dumps(payload_items, ensure_ascii=False)}\n\n"
+        "Retorne APENAS um JSON válido no formato:\n"
+        "{\n"
+        '  "items": [{"idx": 0, "caption": "...", "first_comment": "..."}],\n'
+        '  "dicas": ["dica 1", "dica 2"]\n'
+        "}"
+    )
+    raw = _call_gemini(prompt)
+    m = raw[raw.find("{") : raw.rfind("}") + 1] if "{" in raw and "}" in raw else ""
+    if not m:
+        return {"items": [], "dicas": [ig_skills.humanize_text(raw)]}
+    try:
+        parsed = json.loads(m)
+        out_items = []
+        for entry in parsed.get("items") or []:
+            if not isinstance(entry, dict):
+                continue
+            cap = str(entry.get("caption", ""))
+            com = str(entry.get("first_comment", ""))
+            if profile is not None:
+                cap = _enforce_user_emoji_rules(cap, profile)
+                com = _enforce_user_emoji_rules(com, profile)
+            else:
+                cap = ig_skills.humanize_text(cap)
+                com = ig_skills.humanize_text(com)
+            out_items.append({"idx": entry.get("idx"), "caption": cap, "first_comment": com})
+        return {"items": out_items, "dicas": [ig_skills.humanize_text(str(d)) for d in (parsed.get("dicas") or [])]}
+    except Exception:
+        return {"items": [], "dicas": [ig_skills.humanize_text(raw)]}
+

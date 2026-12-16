@@ -44,9 +44,11 @@ class PostQueue:
         self,
         items: list[QueueItem] | None = None,
         config: SchedulerConfig | None = None,
+        last_posted_at: str = "",
     ) -> None:
         self.items: list[QueueItem] = list(items or [])
         self.config: SchedulerConfig = config or SchedulerConfig()
+        self.last_posted_at: str = last_posted_at
 
     def add_videos(self, paths: list[str], default_caption: str = "") -> list[QueueItem]:
         added: list[QueueItem] = []
@@ -142,6 +144,40 @@ class PostQueue:
         delta = r.randint(-jit, jit) if jit > 0 else 0
         return max(10, base + delta)
 
+    def apply_comment_to_all(self, comment: str, only_pending: bool = False) -> int:
+        count = 0
+        for it in self.items:
+            if only_pending and it.status not in ("queued", "paused"):
+                continue
+            it.first_comment = comment
+            count += 1
+        return count
+
+    def get_last_posted_at(self) -> datetime | None:
+        candidates: list[datetime] = []
+        if self.last_posted_at:
+            try:
+                candidates.append(datetime.fromisoformat(self.last_posted_at))
+            except ValueError:
+                pass
+        for it in self.items:
+            if it.posted_at:
+                try:
+                    candidates.append(datetime.fromisoformat(it.posted_at))
+                except ValueError:
+                    pass
+        return max(candidates) if candidates else None
+
+    def is_overdue_for_post(self, now: datetime | None = None) -> tuple[bool, int]:
+        """Retorna (True, minutos_passados) se o tempo desde o último post for >= max_interval_minutes."""
+        last_dt = self.get_last_posted_at()
+        if last_dt is None:
+            return False, 0
+        ref = now or datetime.now()
+        elapsed_sec = (ref - last_dt).total_seconds()
+        max_sec = max(1, int(self.config.max_interval_minutes)) * 60
+        return elapsed_sec >= max_sec, max(0, int(elapsed_sec // 60))
+
     def schedule_next_item(self, now: datetime | None = None, rng: random.Random | None = None) -> tuple[QueueItem | None, int]:
         nxt = self.next_pending()
         if nxt is None:
@@ -154,8 +190,10 @@ class PostQueue:
     def save(self, path: str | Path) -> None:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
+        last_dt = self.get_last_posted_at()
         payload = {
             "versao": 1,
+            "last_posted_at": last_dt.isoformat(timespec="seconds") if last_dt else self.last_posted_at,
             "config": asdict(self.config),
             "items": [asdict(it) for it in self.items],
         }
@@ -184,4 +222,4 @@ class PostQueue:
             clean = {k: v for k, v in raw.items() if k in item_fields}
             clean["status"] = st if st in VALID_STATUSES else "queued"
             items.append(QueueItem(**clean))
-        return cls(items=items, config=cfg)
+        return cls(items=items, config=cfg, last_posted_at=str(data.get("last_posted_at", "")))

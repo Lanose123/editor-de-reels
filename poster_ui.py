@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import gemini_helper
 import ig_poster_browser
 import poster_queue
 import profiles
@@ -130,10 +131,22 @@ class PosterPage(QWidget):
         self.cap_edit.textChanged.connect(self._on_item_text_edited)
         el_ed.addWidget(self.cap_edit)
         el_ed.addWidget(QLabel("1º Comentário (opcional — CTA/ponte)"))
+        row_com = QHBoxLayout()
         self.comment_edit = QLineEdit()
         self.comment_edit.setPlaceholderText("Ex.: O link tá na bio 🔗")
         self.comment_edit.textChanged.connect(self._on_item_text_edited)
-        el_ed.addWidget(self.comment_edit)
+        b_com_all = QPushButton("Aplicar a todos")
+        b_com_all.setToolTip("Copia este 1º comentário para todos os vídeos da fila")
+        b_com_all.clicked.connect(self._apply_comment_to_all)
+        row_com.addWidget(self.comment_edit, 1)
+        row_com.addWidget(b_com_all)
+        el_ed.addLayout(row_com)
+
+        b_opt_gem = QPushButton("✨  Otimizar fila com Gemini")
+        b_opt_gem.setObjectName("gemini")
+        b_opt_gem.clicked.connect(self._optimize_with_gemini)
+        el_ed.addWidget(b_opt_gem)
+
         self.item_err_lbl = QLabel("")
         self.item_err_lbl.setStyleSheet("color: #F87171; font-size: 8.5pt;")
         self.item_err_lbl.setWordWrap(True)
@@ -609,14 +622,87 @@ class PosterPage(QWidget):
         self.btn_cancel.setEnabled(True)
         self._schedule_or_finish()
 
+    def _apply_comment_to_all(self) -> None:
+        if not self.queue.items:
+            return
+        txt = self.comment_edit.text()
+        n = self.queue.apply_comment_to_all(txt, only_pending=False)
+        self._refresh_queue_list()
+        self._autosave()
+        self._log(f"1º comentário aplicado a {n} vídeos da fila.")
+
+    def _optimize_with_gemini(self) -> None:
+        if not self.queue.items:
+            QMessageBox.information(self, "Fila vazia", "Adicione vídeos à fila antes de otimizar.")
+            return
+        prof = self.profile
+        items_data = [
+            {"video_path": it.video_path, "caption": it.caption, "first_comment": it.first_comment}
+            for it in self.queue.items
+        ]
+        self._log("⏳ Otimizando legendas e 1º comentários com Gemini…")
+
+        def _work() -> dict:
+            return gemini_helper.optimize_poster_queue(prof, items_data)
+
+        w = ui_common.Worker(_work)
+        self._active_workers.append(w)
+
+        def _cleanup() -> None:
+            if w in self._active_workers:
+                self._active_workers.remove(w)
+
+        def _done(res: dict) -> None:
+            _cleanup()
+            updated = 0
+            for entry in res.get("items") or []:
+                try:
+                    idx = int(entry.get("idx"))
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= idx < len(self.queue.items):
+                    if entry.get("caption"):
+                        self.queue.items[idx].caption = str(entry["caption"])
+                    if entry.get("first_comment"):
+                        self.queue.items[idx].first_comment = str(entry["first_comment"])
+                    updated += 1
+            self._on_select_item(self._current_item_idx)
+            self._refresh_queue_list()
+            self._autosave()
+            self._log(f"✓ Gemini otimizou {updated} itens da fila.")
+            dicas = "\n• ".join(res.get("dicas") or [])
+            if dicas:
+                QMessageBox.information(self, "Otimização Gemini", f"✓ {updated} itens otimizados.\n\nDicas:\n• {dicas}")
+
+        def _fail(err: str) -> None:
+            _cleanup()
+            self._log(f"Erro Gemini: {err}")
+            QMessageBox.warning(self, "Gemini", err)
+
+        w.signals.done.connect(_done)
+        w.signals.failed.connect(_fail)
+        self.pool.start(w)
+
     def _schedule_or_finish(self) -> None:
         if self._cancelled:
             self._finish_queue("Idle")
             return
-        nxt, delay = self.queue.schedule_next_item()
+        nxt = self.queue.next_pending()
         if nxt is None:
             self._finish_queue("Idle")
             self._log("Todos os vídeos da fila foram processados.")
+            return
+        overdue, elapsed_min = self.queue.is_overdue_for_post()
+        if overdue:
+            self._log(
+                f"⏰ Último post foi há {elapsed_min} min (≥ máx {self.queue.config.max_interval_minutes} min). "
+                f"Postando 1 Reels imediatamente ({Path(nxt.video_path).name})!"
+            )
+            self._post_next_now(schedule_after=True)
+            return
+        nxt, delay = self.queue.schedule_next_item()
+        if nxt is None:
+            self._finish_queue("Idle")
             return
         self._countdown_sec = delay
         self._set_worker_state("Aguardando janela", "warn")
@@ -719,6 +805,7 @@ class PosterPage(QWidget):
                 self._log(msg)
             nxt.status = "posted"
             nxt.posted_at = ts
+            self.queue.last_posted_at = ts
             self._log(f"✓ Publicado: {Path(nxt.video_path).name}")
             self._refresh_queue_list()
             self._autosave()
@@ -776,6 +863,7 @@ class PosterPage(QWidget):
             self._posting_now = False
             nxt.status = "posted"
             nxt.posted_at = datetime.now().isoformat(timespec="seconds")
+            self.queue.last_posted_at = nxt.posted_at
             self._log(f"✓ Publicado: {vpath.name}")
             self._refresh_queue_list()
             self._autosave()

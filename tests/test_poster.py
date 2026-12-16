@@ -96,6 +96,24 @@ class TestPosterModule(unittest.TestCase):
             with self.assertRaises(ig_poster_browser.ChallengeDetected):
                 ig_poster_browser.publish_with_retries(drv_ch, item, cfg)
 
+    def test_apply_comment_and_overdue(self) -> None:
+        from datetime import datetime, timedelta
+
+        cfg = poster_queue.SchedulerConfig(min_interval_minutes=60, max_interval_minutes=90)
+        q = poster_queue.PostQueue(
+            items=[
+                poster_queue.QueueItem(video_path="a.mp4", status="posted", posted_at=(datetime.now() - timedelta(minutes=100)).isoformat(timespec="seconds")),
+                poster_queue.QueueItem(video_path="b.mp4", status="queued"),
+            ],
+            config=cfg,
+        )
+        n = q.apply_comment_to_all("O link tá na bio 🔗")
+        self.assertEqual(n, 2)
+        self.assertEqual(q.items[1].first_comment, "O link tá na bio 🔗")
+        overdue, mins = q.is_overdue_for_post()
+        self.assertTrue(overdue)
+        self.assertGreaterEqual(mins, 90)
+
 
 if __name__ == "__main__":
     unittest.main()
