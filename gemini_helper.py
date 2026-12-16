@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+import emojis
 import ig_skills
 import profiles
 import ui_common
@@ -131,17 +133,54 @@ def _sample_reference_phrases(k: int = 16) -> str:
     return "\n".join(f"- {p.replace(chr(10), ' / ')}" for p in sample)
 
 
+_LEET_CLEAN_MAP = {
+    "b10": "bio",
+    "l1nk": "link",
+    "su4": "sua",
+    "va1": "vai",
+    "b0c@": "boca",
+    "tam@nh": "tamanho",
+    "cmsinh@": "camisinha",
+    "p4l_": "isso",
+    "p_4l": "isso",
+    "g0z0l": "gozou",
+    "trnz": "transa",
+    "gzd": "gostosa",
+    "gstz": "gostosa",
+    "menin0": "menino",
+    "minh4": "minha",
+    "tom4ndo": "tomando",
+}
+
+
+def _sanitize_clean_hook(text: str) -> str:
+    """Remove leetspeak e emojis restritos preservando emojis compostos válidos e quebras de linha."""
+    if not text:
+        return ""
+    out = text
+    for bad_em in emojis.RESTRICTED_EMOJI_MEANINGS:
+        out = out.replace(bad_em, "")
+        # Remove também se vier com tom de pele / VS16 (ex.: 👌🏻)
+        for cl in emojis.extract_emoji_clusters(out):
+            if emojis.strip_emoji_modifiers(cl) == bad_em:
+                out = out.replace(cl, "")
+    for bad, clean in _LEET_CLEAN_MAP.items():
+        out = re.sub(re.escape(bad), clean, out, flags=re.IGNORECASE)
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.splitlines()]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
 def _enforce_user_emoji_rules(text: str, profile: profiles.ModelProfile) -> str:
-    """Garante que instruções do usuário sobre emoji de link (🔗) em 'link/l1nk na bio' sejam respeitadas."""
-    import re
+    """Garante copy limpa (sem leetspeak/emojis restritos) e respeita emoji de link (🔗) quando pedido."""
     s = ig_skills.humanize_text(text)
     if not s:
         return s
+    s = _sanitize_clean_hook(s)
     ai = profile.ai_config
     rules_blob = f"{ai.must_include} {ai.extra_instructions}".lower()
     wants_link_emoji = ("🔗" in rules_blob) or ("emoji" in rules_blob and ("link" in rules_blob or "l1nk" in rules_blob))
     if wants_link_emoji and "🔗" not in s:
-        m = re.search(r"\b(l[i1!]nk[i1]?\s+na\s+b[i1!]o|b[i1!]o)\b", s, flags=re.I)
+        m = re.search(r"\b(link\s+na\s+bio|bio)\b", s, flags=re.I)
         if m:
             s = s[: m.start()] + "🔗 " + s[m.start() :]
     return s
@@ -151,13 +190,15 @@ def _mandatory_rules_block(profile: profiles.ModelProfile) -> str:
     ai = profile.ai_config
     rules = [
         "- USE EMOJIS UNICODE REAIS diretamente no texto (ex.: 🔗, 🔥, 🙈, 🤭, 😈, 👀, 👄, 🥺, 🗣️) combinando com o tom da frase.",
+        "- NUNCA use leetspeak ou números/símbolos substituindo letras (proibido p4l_, g0z0l, b0c@, tam@nh, su4, b10, l1nk, cmsinh@).",
+        "- NUNCA use emojis restritos de filtro (proibido 🐍, 🐸, 👌🏻, 👌, 🐣); substitua por tensão/curiosidade limpa.",
         "- Escreva em português coloquial real do Instagram brasileiro (vc, tá, pq, pra, frases curtas e diretas), sem cara de texto de IA.",
         "- NUNCA use travessão (—).",
     ]
     if ai.must_include:
         rules.append(f"- OBRIGATÓRIO INCLUIR (siga exatamente): {ai.must_include}")
     if ai.extra_instructions:
-        rules.append(f"- INSTRUÇÕES OBRIGATÓRIAS DO USUÁRIO (prioridade máxima — siga literalmente, inclusive emojis pedidos como 🔗 para link/l1nk na bio): {ai.extra_instructions}")
+        rules.append(f"- INSTRUÇÕES OBRIGATÓRIAS DO USUÁRIO (prioridade máxima — siga literalmente, inclusive emojis pedidos como 🔗 para link na bio): {ai.extra_instructions}")
     if ai.avoid_words:
         rules.append(f"- PROIBIDO USAR: {ai.avoid_words}")
     return "\n".join(rules)
@@ -195,17 +236,94 @@ def generate_captions(profile: profiles.ModelProfile, count: int = 10, topic: st
 def rewrite_caption(caption: str, profile: profiles.ModelProfile, instruction: str = "") -> str:
     refs = _sample_reference_phrases(10)
     ref_block = f"EXEMPLOS REAIS DE REFERÊNCIA:\n{refs}\n\n" if refs else ""
+    emoji_info = emojis.describe_emojis_for_ai(caption)
+    if emoji_info:
+        emoji_lines = "\n".join(
+            f"- {e['emoji']} -> {e['meaning']}" + (" [RESTRITO: REMOVER/SUBSTITUIR]" if e["restricted"] else "")
+            for e in emoji_info
+        )
+        emoji_block = f"EMOJIS DETECTADOS NO TEXTO ORIGINAL (interprete o sentido de cada um):\n{emoji_lines}\n\n"
+    else:
+        emoji_block = ""
+
     prompt = (
-        "Reescreva a legenda abaixo para Reels/TikTok/Kwai mantendo a voz da modelo, "
-        "mais natural, humana, com emojis adequados e gancho forte nos primeiros 2 segundos.\n\n"
+        "REGRA CRÍTICA DE ESCOPO: Trabalhe EXCLUSIVAMENTE sobre o TEXTO/GANCHO fornecido abaixo. "
+        "NUNCA leia, transcreva, infira ou invente texto vindo de imagem ou vídeo de fundo.\n\n"
+        "Reescreva o gancho/legenda abaixo para Reels mantendo a voz da modelo, "
+        "mais natural, humana, sem leetspeak, sem emojis restritos, com gancho forte de tensão/curiosidade.\n\n"
         f"PERFIL:\n{_profile_context(profile)}\n\n"
         f"REGRAS OBRIGATÓRIAS:\n{_mandatory_rules_block(profile)}\n\n"
+        f"{emoji_block}"
         f"{ref_block}"
-        f"LEGENDA ORIGINAL: {caption}\n"
-        f"INSTRUÇÃO: {instruction or 'melhorar retenção e conversão'}\n\n"
-        "Retorne APENAS a nova legenda (com emojis Unicode reais), sem aspas extras."
+        f"TEXTO/GANCHO ORIGINAL:\n{caption}\n\n"
+        f"INSTRUÇÃO: {instruction or 'interpretar emojis, limpar termos restritos e melhorar retenção/conversão'}\n\n"
+        "Retorne APENAS a nova legenda (com emojis Unicode reais permitidos), sem aspas extras."
     )
     return _enforce_user_emoji_rules(_call_gemini(prompt), profile)
+
+
+def rewrite_reelsproj_hooks(
+    src_path: str | Path,
+    dst_path: str | Path | None = None,
+    profile: profiles.ModelProfile | None = None,
+    only_indices: set[int] | None = None,
+    use_ai: bool = True,
+    instruction: str = "",
+    min_cut_kenburns: float = 3.5,
+) -> dict:
+    """Reescreve ganchos (`text.phrase`) de um `.reelsproj` operando EXCLUSIVAMENTE sobre o texto fornecido.
+
+    Nunca lê nem analisa mídia de fundo (`reel`/`photo`), preserva `boxes`, `layouts`, `font_size` e `color`,
+    mantém `text.rewrite = True`, ativa `kenburns = True` para `cut >= 3.5s` e grava atomicamente.
+    """
+    src = Path(src_path)
+    dst = Path(dst_path) if dst_path else src
+    data = json.loads(src.read_text(encoding="utf-8"))
+    if data.get("formato") != "editor-de-reels/projeto":
+        raise ValueError("Este arquivo não é um projeto do Editor de Reels.")
+
+    prof = profile or profiles.ModelProfile(id="padrao", name="Modelo")
+    can_ai = bool(use_ai and get_api_key())
+    reels = data.get("reels") or []
+    rewritten = 0
+    kenburns_enabled = 0
+
+    for idx, item in enumerate(reels):
+        if not isinstance(item, dict):
+            continue
+        cut_val = float(item.get("cut", 0.0) or 0.0)
+        if cut_val >= min_cut_kenburns and not bool(item.get("kenburns", False)):
+            item["kenburns"] = True
+            kenburns_enabled += 1
+
+        if only_indices is not None and idx not in only_indices:
+            continue
+
+        text_cfg = dict(item.get("text") or {})
+        raw_phrase = str(text_cfg.get("phrase", "")).strip()
+        if raw_phrase:
+            if can_ai:
+                new_phrase = rewrite_caption(raw_phrase, prof, instruction=instruction)
+            else:
+                new_phrase = _enforce_user_emoji_rules(raw_phrase, prof)
+            if new_phrase and new_phrase != raw_phrase:
+                text_cfg["phrase"] = new_phrase
+                rewritten += 1
+        text_cfg["rewrite"] = True
+        item["text"] = text_cfg
+
+    data["reels"] = reels
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, dst)
+    return {
+        "total": len(reels),
+        "rewritten": rewritten,
+        "kenburns_enabled": kenburns_enabled,
+        "used_ai": can_ai,
+        "output_path": str(dst),
+    }
 
 
 def recommend_batch_matches(

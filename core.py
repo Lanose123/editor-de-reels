@@ -1086,22 +1086,15 @@ def _emoji_font(size: int) -> ImageFont.FreeTypeFont | None:
 
 
 def _is_emoji(ch: str) -> bool:
-    o = ord(ch)
-    return (
-        o >= 0x1F000 or 0x2600 <= o <= 0x27BF or 0x2B00 <= o <= 0x2BFF
-        or o in (0x200D, 0xFE0F, 0x20E3, 0x2122, 0x2139, 0x3030, 0x303D)
-    )
+    import emojis
+
+    return emojis.is_emoji_codepoint(ch)
 
 
 def _segments(line: str) -> list[tuple[str, bool]]:
-    segs: list[tuple[str, bool]] = []
-    for ch in line:
-        e = _is_emoji(ch)
-        if segs and segs[-1][1] == e:
-            segs[-1] = (segs[-1][0] + ch, e)
-        else:
-            segs.append((ch, e))
-    return segs
+    import emojis
+
+    return emojis.split_text_and_emojis(line)
 
 
 # ---------- Frase lida (OCR) e reescrita ----------
@@ -1320,30 +1313,10 @@ def _fit_font_size(cap_px: float) -> int:
 
 
 def _emoji_clusters(seg: str) -> list[str]:
-    """Agrupa sequências de emoji (modificador de tom de pele, VS16, ZWJ) em clusters."""
-    clusters: list[str] = []
-    i = 0
-    n = len(seg)
-    while i < n:
-        ch = seg[i]
-        o = ord(ch)
-        if o in (0xFE0F, 0x200D):
-            i += 1
-            continue
-        cur = ch
-        i += 1
-        while i < n:
-            no = ord(seg[i])
-            if no == 0xFE0F or 0x1F3FB <= no <= 0x1F3FF or no == 0x20E3:
-                cur += seg[i]
-                i += 1
-            elif no == 0x200D and i + 1 < n:
-                cur += seg[i] + seg[i + 1]
-                i += 2
-            else:
-                break
-        clusters.append(cur)
-    return clusters
+    """Agrupa sequências de emoji (modificador de tom de pele, VS16, ZWJ, keycap, bandeira) em clusters."""
+    import emojis
+
+    return emojis.extract_emoji_clusters(seg)
 
 
 def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray | None:
