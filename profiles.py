@@ -64,6 +64,13 @@ class ModelProfile:
     def folder(self) -> Path:
         return PERFIS_DIR / self.id
 
+    def get_ig_accounts_dir(self, base_dir: Path = PERFIS_DIR) -> Path:
+        return base_dir / self.id / "ig_accounts"
+
+    def get_account_session_dir(self, account_id: str, base_dir: Path = PERFIS_DIR) -> Path:
+        safe_id = _slugify(account_id) or "principal"
+        return self.get_ig_accounts_dir(base_dir=base_dir) / safe_id
+
 
 def list_profiles(base_dir: Path = PERFIS_DIR) -> list[ModelProfile]:
     if not base_dir.exists():
@@ -144,3 +151,33 @@ def attach_files(profile: ModelProfile, paths: list[str], kind: str, base_dir: P
             added.append(dst_s)
     save_profile(profile, base_dir=base_dir)
     return added
+
+
+def accounts_file(profile_id: str, base_dir: Path = PERFIS_DIR) -> Path:
+    return base_dir / profile_id / "accounts.json"
+
+
+def ig_account_session_dir(profile_id: str, account_id: str, base_dir: Path = PERFIS_DIR) -> Path:
+    safe_id = _slugify(account_id) or "principal"
+    d = base_dir / profile_id / "ig_accounts" / safe_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def migrate_legacy_ig_browser(
+    profile: ModelProfile,
+    account_id: str = "principal",
+    base_dir: Path = PERFIS_DIR,
+) -> Path:
+    """Migra `perfis/<modelo>/ig_browser/` legado para `ig_accounts/<account_id>/` sem perder sessão."""
+    prof_dir = base_dir / profile.id
+    legacy_dir = prof_dir / "ig_browser"
+    target_dir = prof_dir / "ig_accounts" / (_slugify(account_id) or "principal")
+    if legacy_dir.exists() and any(legacy_dir.iterdir()):
+        if not target_dir.exists() or not any(target_dir.iterdir()):
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            if target_dir.exists():
+                shutil.rmtree(target_dir)
+            shutil.move(str(legacy_dir), str(target_dir))
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir

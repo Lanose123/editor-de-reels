@@ -125,6 +125,52 @@ class TestPosterModule(unittest.TestCase):
         _, delay2 = q2.schedule_next_item(rng=random.Random(1))
         self.assertLessEqual(delay2, 55 * 60)
 
+    def test_multi_account_distribution_and_migration(self) -> None:
+        import profiles
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prof = profiles.create_profile("Modelo Teste", base_dir=base)
+            legacy = base / prof.id / "ig_browser"
+            legacy.mkdir(parents=True)
+            (legacy / "cookies.txt").write_text("sessao_ok", encoding="utf-8")
+
+            migrated = profiles.migrate_legacy_ig_browser(prof, account_id="principal", base_dir=base)
+            self.assertTrue((migrated / "cookies.txt").exists())
+            self.assertFalse(legacy.exists())
+
+            q = poster_queue.PostQueue()
+            a1 = q.add_account("@conta1", label="Conta 1")
+            a2 = q.add_account("@conta2", label="Conta 2")
+            q.add_videos(["/tmp/1.mp4", "/tmp/2.mp4", "/tmp/3.mp4", "/tmp/4.mp4"])
+            q.distribute_pending()
+
+            c1 = sum(1 for it in q.items if it.assigned_account_id == a1.account_id)
+            c2 = sum(1 for it in q.items if it.assigned_account_id == a2.account_id)
+            self.assertEqual((c1, c2), (2, 2))
+
+            # Claim atômico sem duplicidade
+            claimed = q.claim_next_for_account(a1.account_id)
+            self.assertIsNotNone(claimed)
+            self.assertEqual(claimed.status, "running")
+            self.assertTrue(bool(claimed.claim_token))
+
+            # Checkpoint na conta 1 redistribui apenas os queued dela para conta 2, sem tocar no running
+            q.set_account_status(a1.account_id, "checkpoint", redistribute=True)
+            self.assertEqual(claimed.status, "running")
+            self.assertEqual(claimed.assigned_account_id, a1.account_id)
+            queued_on_a2 = [it for it in q.items if it.status == "queued" and it.assigned_account_id == a2.account_id]
+            self.assertEqual(len(queued_on_a2), 3)
+
+            q.release_claim(claimed.id, claimed.claim_token, "posted")
+            self.assertEqual(claimed.status, "posted")
+
+            q_file = base / "poster_queue.json"
+            q.save(q_file)
+            loaded = poster_queue.PostQueue.load(q_file)
+            self.assertEqual(len(loaded.accounts), 2)
+            self.assertEqual(loaded.items[0].status, "posted")
+
 
 if __name__ == "__main__":
     unittest.main()
