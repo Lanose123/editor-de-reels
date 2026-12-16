@@ -272,9 +272,13 @@ class BatchCreatePage(QWidget):
         ab = QHBoxLayout()
         b_add_a = QPushButton("+ Áudios")
         b_add_a.clicked.connect(self._add_audios)
+        b_reels_a = QPushButton("📂 De Reels")
+        b_reels_a.setToolTip("Carregar áudios de reels-a-serem-utilizados / reels-a-serem-usados")
+        b_reels_a.clicked.connect(self._load_audios_from_reels_dir)
         b_clr_a = QPushButton("Limpar")
         b_clr_a.clicked.connect(self._clear_audios)
         ab.addWidget(b_add_a)
+        ab.addWidget(b_reels_a)
         ab.addWidget(b_clr_a)
         ta_l.addWidget(self.aud_list, 1)
         ta_l.addLayout(ab)
@@ -290,15 +294,24 @@ class BatchCreatePage(QWidget):
         b_gem_c.clicked.connect(self._generate_captions_gemini)
         self.cap_list = QListWidget()
         cb1 = QHBoxLayout()
-        b_imp_c = QPushButton("Importar .txt/.csv")
+        b_imp_c = QPushButton("Importar")
+        b_imp_c.setToolTip("Importar legendas de .txt, .csv, .json ou .reelsproj")
         b_imp_c.clicked.connect(self._import_captions)
+        b_exp_c = QPushButton("Exportar")
+        b_exp_c.setToolTip("Exportar legendas para .txt, .csv ou .json (com sanitização)")
+        b_exp_c.clicked.connect(self._export_captions)
         b_clr_c = QPushButton("Limpar")
         b_clr_c.clicked.connect(self._clear_captions)
         cb1.addWidget(b_imp_c)
+        cb1.addWidget(b_exp_c)
         cb1.addWidget(b_clr_c)
+        b_proj_c = QPushButton("📥 Aplicar legendas em .reelsproj")
+        b_proj_c.setToolTip("Importar legendas em lote para um .reelsproj preservando boxes, layouts e mídias")
+        b_proj_c.clicked.connect(self._apply_captions_to_reelsproj)
         tc_l.addWidget(b_gem_c)
         tc_l.addWidget(self.cap_list, 1)
         tc_l.addLayout(cb1)
+        tc_l.addWidget(b_proj_c)
         media_tabs.addTab(tab_cap, "Legendas")
 
         ll.addWidget(media_tabs, 3)
@@ -612,10 +625,35 @@ class BatchCreatePage(QWidget):
             self.cap_list.addItem(c)
 
     def _add_audios(self) -> None:
-        files, _ = QFileDialog.getOpenFileNames(self, "Selecionar áudios", "", "Áudios (*.mp3 *.wav *.m4a *.aac *.ogg *.flac)")
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Selecionar áudios ou vídeos",
+            "",
+            "Áudios/Vídeos (*.mp3 *.wav *.m4a *.aac *.ogg *.flac *.mp4 *.mov *.m4v)",
+        )
         if files:
             self.audios.extend([f for f in files if f not in self.audios])
             self._refresh_lists()
+
+    def _load_audios_from_reels_dir(self) -> None:
+        found = batch_create.list_reels_audio_sources()
+        if not found:
+            QMessageBox.information(
+                self,
+                "Sem áudios encontrados",
+                "Nenhum áudio ou vídeo encontrado em reels-a-serem-utilizados / reels-a-serem-usados.",
+            )
+            return
+        added = 0
+        for f in found:
+            if f not in self.audios:
+                self.audios.append(f)
+                added += 1
+        linked = batch_create.link_reels_audios(self.items, audios=self.audios, only_missing=True) if self.items else 0
+        self._refresh_lists()
+        if linked:
+            self._refresh_queue()
+        self.fold_lbl.setText(f"✓ {added} áudios carregados de Reels ({linked} vinculados na fila).")
 
     def _clear_audios(self) -> None:
         self.audios.clear()
@@ -632,10 +670,64 @@ class BatchCreatePage(QWidget):
         self._refresh_lists()
 
     def _import_captions(self) -> None:
-        f, _ = QFileDialog.getOpenFileName(self, "Importar legendas", "", "Texto/CSV (*.txt *.csv)")
+        f, _ = QFileDialog.getOpenFileName(
+            self,
+            "Importar legendas",
+            "",
+            "Legendas (*.txt *.csv *.json *.reelsproj)",
+        )
         if f:
-            self.captions.extend(batch_create.load_captions_file(f))
+            caps = batch_create.load_captions_file(f, sanitize=True)
+            self.captions.extend(caps)
             self._refresh_lists()
+            self.fold_lbl.setText(f"✓ {len(caps)} legendas importadas de {Path(f).name}.")
+
+    def _export_captions(self) -> None:
+        caps = list(self.captions)
+        if not caps and self.items:
+            caps = [
+                "\n".join(b.text for b in it.ensure_blocks() if b.text.strip()) or it.caption
+                for it in self.items
+            ]
+        caps = [c for c in caps if c and c.strip()]
+        if not caps:
+            QMessageBox.information(self, "Sem legendas", "Não há legendas na lista nem na fila para exportar.")
+            return
+        f, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar legendas em lote",
+            str(batch_create.RAIZ / "edicoes" / "legendas_lote.csv"),
+            "CSV (*.csv);;Texto (*.txt);;JSON (*.json)",
+        )
+        if f:
+            out = batch_create.export_captions_file(f, caps, sanitize=True)
+            self.fold_lbl.setText(f"✓ {len(caps)} legendas exportadas para {out.name}.")
+
+    def _apply_captions_to_reelsproj(self) -> None:
+        cap_file, _ = QFileDialog.getOpenFileName(
+            self,
+            "Selecionar arquivo de legendas",
+            str(batch_create.RAIZ / "edicoes"),
+            "Legendas (*.txt *.csv *.json *.reelsproj)",
+        )
+        if not cap_file:
+            return
+        proj_file, _ = QFileDialog.getOpenFileName(
+            self,
+            "Selecionar .reelsproj de destino",
+            str(batch_create.RAIZ / "edicoes"),
+            "Projeto (*.reelsproj)",
+        )
+        if not proj_file:
+            return
+        try:
+            res = batch_create.import_captions_into_reelsproj(cap_file, proj_file, sanitize=True)
+            self.fold_lbl.setText(
+                f"✓ .reelsproj atualizado: {res['frases_atualizadas']} frases, "
+                f"{res['kenburns_ativados']} Ken Burns ativados."
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Erro ao aplicar legendas", str(exc))
 
     def _clear_captions(self) -> None:
         self.captions.clear()

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import csv
+import io
 import itertools
+import json
 import os
 import random
 import shutil
@@ -17,10 +19,14 @@ import numpy as np
 
 import core
 import photo_editor
+import projeto
 
 RAIZ = Path(__file__).resolve().parent
 BUILTIN_AUDIOS_DIR = RAIZ / "assets" / "audios"
+REELS_SOURCE_DIRS = (RAIZ / "reels-a-serem-utilizados", RAIZ / "reels-a-serem-usados")
 AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".webm", ".mkv")
+MEDIA_AUDIO_EXTS = AUDIO_EXTS + VIDEO_EXTS
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -63,8 +69,70 @@ def list_builtin_audios() -> list[str]:
     return sorted(str(p) for p in BUILTIN_AUDIOS_DIR.iterdir() if p.suffix.lower() in AUDIO_EXTS)
 
 
+def list_reels_audio_sources(base_dir: str | Path | None = None) -> list[str]:
+    """Lista áudios e vídeos com faixa de áudio em `reels-a-serem-utilizados` / `reels-a-serem-usados`."""
+    dirs = (Path(base_dir),) if base_dir else REELS_SOURCE_DIRS
+    found: list[str] = []
+    seen: set[str] = set()
+    for d in dirs:
+        if not d.exists() or not d.is_dir():
+            continue
+        for p in sorted(d.rglob("*")):
+            if p.is_file() and p.suffix.lower() in MEDIA_AUDIO_EXTS:
+                rp = str(p)
+                if rp not in seen:
+                    seen.add(rp)
+                    found.append(rp)
+    return found
+
+
+def resolve_audio_source(path_str: str, base_dir: str | Path | None = None) -> str:
+    """Resolve caminho de áudio de forma retrocompatível entre pastas legadas e `reels-a-serem-utilizados`."""
+    if not path_str:
+        return ""
+    p = Path(path_str)
+    if p.exists():
+        return str(p)
+    name = p.name
+    if not name:
+        return path_str
+    search_dirs = list((Path(base_dir),) if base_dir else REELS_SOURCE_DIRS) + [BUILTIN_AUDIOS_DIR]
+    for d in search_dirs:
+        if not d.exists():
+            continue
+        direct = d / name
+        if direct.is_file():
+            return str(direct)
+        for cand in d.rglob(name):
+            if cand.is_file():
+                return str(cand)
+    return path_str
+
+
+def link_reels_audios(
+    items: list[BatchItem],
+    audios: list[str] | None = None,
+    only_missing: bool = True,
+) -> int:
+    """Vincula áudios de `reels-a-serem-utilizados` / `reels-a-serem-usados` aos itens do lote."""
+    pool = list(audios) if audios else list_reels_audio_sources()
+    if not pool:
+        return 0
+    linked = 0
+    for idx, it in enumerate(items):
+        cur = resolve_audio_source(it.audio) if it.audio else ""
+        if cur and Path(cur).exists():
+            it.audio = cur
+            if only_missing:
+                continue
+        it.audio = pool[idx % len(pool)]
+        linked += 1
+    return linked
+
+
 def probe_audio_duration(path: str | Path) -> float:
-    if not path or not Path(path).exists():
+    resolved = resolve_audio_source(str(path)) if path else ""
+    if not resolved or not Path(resolved).exists():
         return 5.0
     try:
         res = subprocess.run(
@@ -72,7 +140,7 @@ def probe_audio_duration(path: str | Path) -> float:
                 core.FFPROBE, "-v", "error",
                 "-show_entries", "format=duration",
                 "-of", "default=noprint_wrappers=1:nokey=1",
-                str(path),
+                resolved,
             ],
             capture_output=True, text=True, creationflags=NO_WINDOW,
         )
@@ -82,18 +150,165 @@ def probe_audio_duration(path: str | Path) -> float:
         return 5.0
 
 
-def load_captions_file(path: str | Path) -> list[str]:
+def _clean_caption(text: str, sanitize: bool = True) -> str:
+    txt = str(text or "").strip()
+    if not txt:
+        return ""
+    if sanitize and projeto.has_leetspeak_or_spam(txt):
+        txt = projeto.sanitize_hook_phrase(txt)
+    return txt.strip()
+
+
+def load_captions_file(path: str | Path, sanitize: bool = True) -> list[str]:
+    """Importa legendas de TXT, CSV, JSON ou .reelsproj com sanitização anti-leetspeak."""
     p = Path(path)
     if not p.exists():
         return []
     raw = p.read_text(encoding="utf-8", errors="ignore")
-    if p.suffix.lower() == ".csv":
-        out: list[str] = []
-        for row in csv.reader(raw.splitlines()):
-            if row and row[0].strip():
-                out.append(row[0].strip())
+    suf = p.suffix.lower()
+    out: list[str] = []
+
+    if suf in (".json", ".reelsproj"):
+        data = json.loads(raw)
+        if isinstance(data, list):
+            for entry in data:
+                if isinstance(entry, dict):
+                    val = entry.get("phrase") or entry.get("caption") or entry.get("legenda") or ""
+                else:
+                    val = str(entry)
+                c = _clean_caption(val, sanitize=sanitize)
+                if c:
+                    out.append(c)
+        elif isinstance(data, dict):
+            if "reels" in data and isinstance(data.get("reels"), list):
+                for item in data.get("reels", []):
+                    if not isinstance(item, dict):
+                        continue
+                    t = item.get("text") or {}
+                    c = _clean_caption(str(t.get("phrase", "") or item.get("caption", "")), sanitize=sanitize)
+                    if c:
+                        out.append(c)
+            elif "captions" in data and isinstance(data.get("captions"), list):
+                for entry in data.get("captions", []):
+                    val = entry.get("phrase", "") if isinstance(entry, dict) else str(entry)
+                    c = _clean_caption(val, sanitize=sanitize)
+                    if c:
+                        out.append(c)
+            else:
+                batch_items = ((data.get("info") or {}).get("batch") or {}).get("items") or []
+                for b_item in batch_items:
+                    if not isinstance(b_item, dict):
+                        continue
+                    blocks = b_item.get("text_blocks") or []
+                    txt = "\n".join(str(b.get("text", "")).strip() for b in blocks if str(b.get("text", "")).strip())
+                    if not txt:
+                        txt = str(b_item.get("caption", ""))
+                    c = _clean_caption(txt, sanitize=sanitize)
+                    if c:
+                        out.append(c)
         return out
-    return [ln.strip() for ln in raw.splitlines() if ln.strip()]
+
+    if suf == ".csv":
+        rows = list(csv.reader(raw.splitlines()))
+        if not rows:
+            return []
+        col_idx = 0
+        start = 0
+        hdr = [h.strip().lower() for h in rows[0]]
+        for key in ("phrase", "caption", "legenda", "texto", "hook"):
+            if key in hdr:
+                col_idx = hdr.index(key)
+                start = 1
+                break
+        if start == 0 and hdr and hdr[0] in ("index", "idx", "id", "#") and len(hdr) > 1:
+            col_idx = 1
+            start = 1
+        for row in rows[start:]:
+            if len(row) > col_idx and row[col_idx].strip():
+                c = _clean_caption(row[col_idx], sanitize=sanitize)
+                if c:
+                    out.append(c)
+        return out
+
+    # TXT: suporta blocos separados por '---' ou linhas simples
+    if "\n---\n" in raw:
+        chunks = [blk.strip() for blk in raw.split("\n---\n")]
+    else:
+        chunks = [ln.strip() for ln in raw.splitlines()]
+    for ch in chunks:
+        c = _clean_caption(ch, sanitize=sanitize)
+        if c:
+            out.append(c)
+    return out
+
+
+def export_captions_file(path: str | Path, captions: list[str], sanitize: bool = True) -> Path:
+    """Exporta legendas para TXT, CSV ou JSON usando escrita atômica (.tmp + os.replace())."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    cleaned = [c for c in (_clean_caption(x, sanitize=sanitize) for x in captions) if c]
+    suf = p.suffix.lower()
+
+    if suf == ".json":
+        content = json.dumps({"versao": 1, "captions": cleaned}, ensure_ascii=False, indent=2)
+    elif suf == ".csv":
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator="\n")
+        w.writerow(["index", "phrase"])
+        for idx, cap in enumerate(cleaned):
+            w.writerow([idx, cap])
+        content = buf.getvalue()
+    else:
+        if any("\n" in c for c in cleaned):
+            content = "\n---\n".join(cleaned) + ("\n---\n" if len(cleaned) == 1 else "\n")
+        else:
+            content = "\n".join(cleaned) + ("\n" if cleaned else "")
+
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
+def import_captions_into_reelsproj(
+    captions_path: str | Path,
+    reelsproj_path: str | Path,
+    dst_path: str | Path | None = None,
+    sanitize: bool = True,
+    min_cut_kenburns: float = 3.5,
+) -> dict:
+    """Importa legendas (TXT/CSV/JSON/.reelsproj) para dentro de um `.reelsproj` preservando layout/mídia."""
+    caps = load_captions_file(captions_path, sanitize=sanitize)
+    if not caps:
+        raise ValueError("Nenhuma legenda válida encontrada no arquivo informado.")
+    phrases_map = {idx: cap for idx, cap in enumerate(caps)}
+    return projeto.processar_ganchos_reelsproj(
+        src_path=reelsproj_path,
+        dst_path=dst_path or reelsproj_path,
+        phrases_by_index=phrases_map,
+        min_cut_kenburns=min_cut_kenburns,
+        sanitize=sanitize,
+    )
+
+
+def export_captions_from_reelsproj(
+    reelsproj_path: str | Path,
+    out_path: str | Path,
+    sanitize: bool = True,
+) -> dict:
+    """Extrai todas as legendas de um `.reelsproj` e exporta para TXT/CSV/JSON de forma atômica."""
+    src = Path(reelsproj_path)
+    data = json.loads(src.read_text(encoding="utf-8"))
+    if data.get("formato") != projeto.FORMATO:
+        raise ValueError("Este arquivo não é um projeto do Editor de Reels.")
+    caps: list[str] = []
+    for item in data.get("reels") or []:
+        if not isinstance(item, dict):
+            continue
+        t = item.get("text") or {}
+        caps.append(str(t.get("phrase", "")))
+    out = export_captions_file(out_path, caps, sanitize=sanitize)
+    return {"total": len(caps), "output_path": str(out)}
 
 
 def pair_batch_items(
@@ -283,8 +498,9 @@ def render_batch_item(
     if not (shutil.which(core.FFMPEG) or Path(core.FFMPEG).is_file()):
         raise RuntimeError("ffmpeg não encontrado no PATH. Instale o ffmpeg (ex.: sudo dnf install ffmpeg).")
 
-    has_audio = bool(item.audio and Path(item.audio).exists())
-    dur = item.fixed_duration if (item.duration_mode == "fixed" or not has_audio) else probe_audio_duration(item.audio)
+    resolved_audio = resolve_audio_source(item.audio) if item.audio else ""
+    has_audio = bool(resolved_audio and Path(resolved_audio).exists())
+    dur = item.fixed_duration if (item.duration_mode == "fixed" or not has_audio) else probe_audio_duration(resolved_audio)
     dur = max(0.5, float(dur))
 
     out_p = Path(out_path)
@@ -302,7 +518,7 @@ def render_batch_item(
         else:
             cmd = [core.FFMPEG, "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-i", str(still_png)]
         if has_audio:
-            cmd += ["-i", str(item.audio)]
+            cmd += ["-i", resolved_audio]
         cmd += ["-map", "0:v:0"]
         if has_audio:
             cmd += ["-map", "1:a:0?"]
