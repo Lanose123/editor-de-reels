@@ -166,6 +166,11 @@ class PosterPage(QWidget):
         nav_bar.addWidget(self.session_status_lbl)
         cl.addLayout(nav_bar)
 
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumHeight(150)
+        self.log_view.setStyleSheet("background: #0F1117; border: 1px solid #2A2F3D; border-radius: 8px; font-family: monospace; font-size: 8.5pt;")
+
         # Área do navegador embutido (QtWebEngine se disponível, senão painel de sessão Playwright)
         self.browser_box = QFrame()
         self.browser_box.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }")
@@ -177,10 +182,6 @@ class PosterPage(QWidget):
         log_hdr = QLabel("Log de Eventos")
         log_hdr.setObjectName("section")
         cl.addWidget(log_hdr)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(150)
-        self.log_view.setStyleSheet("background: #0F1117; border: 1px solid #2A2F3D; border-radius: 8px; font-family: monospace; font-size: 8.5pt;")
         cl.addWidget(self.log_view, 1)
 
         split.addWidget(center)
@@ -300,8 +301,8 @@ class PosterPage(QWidget):
                 self._web_profile.setPersistentCookiesPolicy(
                     QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
                 )
-                page = QWebEnginePage(self._web_profile, self)
                 self._web_view = QWebEngineView(self)
+                page = QWebEnginePage(self._web_profile, self._web_view)
                 self._web_view.setPage(page)
                 self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
                 layout.addWidget(self._web_view, 1)
