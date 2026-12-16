@@ -184,12 +184,40 @@ class BatchCreatePage(QWidget):
         self._preview_timer.setInterval(16)
         self._preview_timer.timeout.connect(self._render_preview_now)
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        self._playing: bool = False
+        self._play_elapsed: float = 0.0
+        self._play_total: float = 5.0
+        self._play_timer = QTimer(self)
+        self._play_timer.setInterval(100)
+        self._play_timer.timeout.connect(self._on_player_tick)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # ---- Top bar principal do Lote ----
+        hdr_bar = QFrame()
+        hdr_bar.setFixedHeight(44)
+        hdr_bar.setStyleSheet("QFrame { background: #161922; border-bottom: 1px solid #2A2F3D; }")
+        hb = QHBoxLayout(hdr_bar)
+        hb.setContentsMargins(16, 6, 16, 6)
+        hb.setSpacing(10)
+        self.top_title_lbl = QLabel("Campanha Reels — Lote")
+        self.top_title_lbl.setStyleSheet("font-size: 11pt; font-weight: 700; color: #F1F3F9;")
+        self.top_pct_lbl = QLabel("0%")
+        self.top_pct_lbl.setStyleSheet(
+            "background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 6px; "
+            "color: #93C5FD; font-size: 8.8pt; font-weight: 700; padding: 3px 9px;"
+        )
+        hb.addWidget(self.top_title_lbl)
+        hb.addStretch(1)
+        hb.addWidget(self.top_pct_lbl)
+        outer.addWidget(hdr_bar)
+
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(1)
         split.setChildrenCollapsible(False)
+        outer.addWidget(split, 1)
 
         # ==========================================================
         # COLUNA ESQUERDA: Painel de Mídia (#161922)
@@ -354,15 +382,35 @@ class BatchCreatePage(QWidget):
         self.preview_lbl.blocks_provider = self._current_blocks
         cl_mid.addWidget(self.preview_lbl, 1)
 
-        # Rodapé limpo (sem sobrepor o vídeo)
+        # Barra de player inferior (play/pause, tempo, 9:16) + status discreto
         foot = QFrame()
-        foot.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 8px; }")
+        foot.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }")
         fl = QHBoxLayout(foot)
-        fl.setContentsMargins(12, 6, 12, 6)
-        self.fold_lbl = QLabel("9:16  •  Selecione um item na fila")
-        self.fold_lbl.setStyleSheet("color: #8E94A5; font-size: 8.8pt;")
+        fl.setContentsMargins(10, 5, 12, 5)
+        fl.setSpacing(8)
+
+        self.btn_play = QPushButton("▶")
+        self.btn_play.setFixedSize(28, 28)
+        self.btn_play.setStyleSheet("padding: 0; border-radius: 14px; font-weight: 700;")
+        self.btn_play.clicked.connect(self._toggle_play)
+
+        self.player_time_lbl = QLabel("00:00.0 / 00:05.0")
+        self.player_time_lbl.setStyleSheet("color: #E2E8F0; font-family: monospace; font-size: 8.8pt; font-weight: 600;")
+
+        self.fold_lbl = QLabel("Selecione um item na fila")
+        self.fold_lbl.setStyleSheet("color: #8E94A5; font-size: 8.5pt;")
         self.fold_lbl.setWordWrap(False)
+
+        ratio_lbl = QLabel("9:16")
+        ratio_lbl.setStyleSheet(
+            "background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 5px; "
+            "color: #93C5FD; font-size: 8.2pt; font-weight: 700; padding: 2px 7px;"
+        )
+
+        fl.addWidget(self.btn_play)
+        fl.addWidget(self.player_time_lbl)
         fl.addWidget(self.fold_lbl, 1)
+        fl.addWidget(ratio_lbl)
         cl_mid.addWidget(foot)
         split.addWidget(center)
 
@@ -475,7 +523,6 @@ class BatchCreatePage(QWidget):
 
         split.addWidget(right)
         split.setSizes([270, 450, 290])
-        root.addWidget(split)
 
         for lw in (self.aud_list, self.cap_list, self.queue_list):
             lw.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -835,6 +882,25 @@ class BatchCreatePage(QWidget):
         if not self._preview_timer.isActive():
             self._preview_timer.start()
 
+    def _toggle_play(self) -> None:
+        self._playing = not self._playing
+        self.btn_play.setText("⏸" if self._playing else "▶")
+        if self._playing:
+            self._play_timer.start()
+        else:
+            self._play_timer.stop()
+
+    def _on_player_tick(self) -> None:
+        self._play_elapsed += 0.1
+        if self._play_elapsed >= self._play_total:
+            self._play_elapsed = 0.0
+        self._update_player_time_label()
+
+    def _update_player_time_label(self) -> None:
+        m1, s1 = divmod(self._play_elapsed, 60)
+        m2, s2 = divmod(self._play_total, 60)
+        self.player_time_lbl.setText(f"{int(m1):02d}:{s1:04.1f} / {int(m2):02d}:{s2:04.1f}")
+
     def _render_preview_now(self) -> None:
         if not (0 <= self.current_idx < len(self.items)):
             return
@@ -849,6 +915,9 @@ class BatchCreatePage(QWidget):
 
         has_aud = bool(it.audio and Path(it.audio).exists())
         dur_val = it.fixed_duration if (it.duration_mode == "fixed" or not has_aud) else 5.0
+        self._play_total = max(0.5, float(dur_val))
+        self._update_player_time_label()
+
         r_score, r_level, r_reasons = ig_skills.score_risk(
             full_txt,
             has_audio=has_aud,
@@ -866,8 +935,12 @@ class BatchCreatePage(QWidget):
         self.risk_lbl.setStyleSheet(r_style)
 
         vis, rest = ig_skills.feed_fold_preview(full_txt)
-        dur_txt = f"{it.fixed_duration:.1f}s" if (it.duration_mode == "fixed" or not it.audio) else "áudio"
-        self.fold_lbl.setText(f"9:16  •  {dur_txt}  •  Feed: {vis[:75]}" + ("…" if len(vis) > 75 or rest else ""))
+        self.fold_lbl.setText(f"Feed: {vis[:60]}" + ("…" if len(vis) > 60 or rest else ""))
+        if self.profile:
+            self.top_title_lbl.setText(f"Campanha Reels — {self.profile.name}")
+        if self.items:
+            pct = int(round(((self.current_idx + 1) / len(self.items)) * 100))
+            self.top_pct_lbl.setText(f"{self.current_idx + 1}/{len(self.items)} ({pct}%)")
 
     def _open_emoji_picker(self) -> None:
         from PySide6.QtGui import QCursor
