@@ -184,6 +184,10 @@ class PostQueue:
             return None, 0
         delay = self.compute_next_delay_seconds(rng=rng)
         ref = now or datetime.now()
+        last_dt = self.get_last_posted_at()
+        if last_dt is not None:
+            elapsed = max(0.0, (ref - last_dt).total_seconds())
+            delay = max(10, int(delay - elapsed))
         nxt.scheduled_for = (ref + timedelta(seconds=delay)).isoformat(timespec="seconds")
         return nxt, delay
 

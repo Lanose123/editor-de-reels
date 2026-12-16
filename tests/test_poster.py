@@ -114,6 +114,17 @@ class TestPosterModule(unittest.TestCase):
         self.assertTrue(overdue)
         self.assertGreaterEqual(mins, 90)
 
+        q2 = poster_queue.PostQueue(
+            items=[poster_queue.QueueItem(video_path="c.mp4", status="queued")],
+            config=cfg,
+            last_posted_at=(datetime.now() - timedelta(minutes=40)).isoformat(timespec="seconds"),
+        )
+        overdue2, mins2 = q2.is_overdue_for_post()
+        self.assertFalse(overdue2)
+        self.assertGreaterEqual(mins2, 39)
+        _, delay2 = q2.schedule_next_item(rng=random.Random(1))
+        self.assertLessEqual(delay2, 55 * 60)
+
 
 if __name__ == "__main__":
     unittest.main()

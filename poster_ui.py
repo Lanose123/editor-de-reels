@@ -620,7 +620,114 @@ class PosterPage(QWidget):
         self.btn_pause.setEnabled(True)
         self.btn_pause.setText("⏸  Pausar")
         self.btn_cancel.setEnabled(True)
-        self._schedule_or_finish()
+        if getattr(self, "_web_view", None) is not None:
+            self._check_ig_last_post_then_schedule()
+        else:
+            self._schedule_or_finish()
+
+    def _check_ig_last_post_then_schedule(self) -> None:
+        page = self._web_view.page()
+        self._set_worker_state("Verificando último post...", "warn")
+        self._log("Verificando horário do último post no Instagram...")
+
+        js_go_profile = """
+        (() => {
+            const prof = document.querySelector(
+                'a[role="link"] svg[aria-label="Perfil" i], ' +
+                'a[role="link"] svg[aria-label="Profile" i], ' +
+                'a[role="link"] img[alt*="Foto do perfil" i], ' +
+                'a[role="link"] img[alt*="profile picture" i]'
+            );
+            if (prof) {
+                const a = prof.closest('a');
+                if (a) { a.click(); return true; }
+            }
+            for (const a of document.querySelectorAll('a[role="link"]')) {
+                const t = (a.innerText || '').trim().toLowerCase();
+                if (t === 'perfil' || t === 'profile') { a.click(); return true; }
+            }
+            return false;
+        })()
+        """
+
+        def _after_profile(ok) -> None:
+            if self._cancelled:
+                self._finish_queue("Idle")
+                return
+            if not ok:
+                self._log("Não foi possível abrir o perfil para checar o último post; usando registro local.")
+                self._schedule_or_finish()
+                return
+
+            def _open_latest_post() -> None:
+                if self._cancelled:
+                    self._finish_queue("Idle")
+                    return
+                js_open = """
+                (() => {
+                    const post = document.querySelector('a[href*="/reel/"], a[href*="/p/"]');
+                    if (post) { post.click(); return true; }
+                    return false;
+                })()
+                """
+
+                def _after_open(found_post) -> None:
+                    if self._cancelled:
+                        self._finish_queue("Idle")
+                        return
+                    if not found_post:
+                        self._log("Nenhum post anterior encontrado no perfil.")
+                        self._schedule_or_finish()
+                        return
+
+                    def _read_time() -> None:
+                        if self._cancelled:
+                            self._finish_queue("Idle")
+                            return
+                        js_time = """
+                        (() => {
+                            const t = document.querySelector('time[datetime]');
+                            const iso = t ? (t.getAttribute('datetime') || '') : '';
+                            const closeBtn = document.querySelector(
+                                'svg[aria-label="Fechar" i], svg[aria-label="Close" i], ' +
+                                'button[aria-label="Fechar" i], button[aria-label="Close" i]'
+                            );
+                            if (closeBtn) {
+                                const btn = closeBtn.closest('button,div[role="button"]') || closeBtn;
+                                btn.click();
+                            }
+                            return iso;
+                        })()
+                        """
+
+                        def _after_time(iso_str) -> None:
+                            if isinstance(iso_str, str) and iso_str.strip():
+                                try:
+                                    dt_utc = datetime.fromisoformat(iso_str.strip().replace("Z", "+00:00"))
+                                    dt_local = dt_utc.astimezone().replace(tzinfo=None)
+                                    cur_local = self.queue.get_last_posted_at()
+                                    if cur_local is None or dt_local > cur_local:
+                                        self.queue.last_posted_at = dt_local.isoformat(timespec="seconds")
+                                        self._autosave()
+                                    mins = max(0, int((datetime.now() - dt_local).total_seconds() // 60))
+                                    self._log(
+                                        f"Último post no Instagram: {dt_local.strftime('%d/%m %H:%M')} (há {mins} min)."
+                                    )
+                                except Exception:
+                                    self._log("Não foi possível interpretar a data do último post.")
+                            else:
+                                self._log("Data do último post não encontrada na página; usando registro local.")
+                            QTimer.singleShot(500, self._schedule_or_finish)
+
+                        page.runJavaScript(js_time, _after_time)
+
+                    QTimer.singleShot(2200, _read_time)
+
+                page.runJavaScript(js_open, _after_open)
+
+            QTimer.singleShot(2200, _open_latest_post)
+
+        page.runJavaScript(js_go_profile, _after_profile)
 
     def _apply_comment_to_all(self) -> None:
         if not self.queue.items:
