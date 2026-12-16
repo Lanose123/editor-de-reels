@@ -1096,27 +1096,275 @@ class PosterPage(QWidget):
 
             page.runJavaScript(js_next, _after_next)
 
-        def _step_caption_and_share() -> None:
-            self._set_worker_state("Publicando", "warn")
-            cap_json = _json.dumps(nxt.caption)
-            js_cap_share = f"""
+        def _insert_text_with_fallback(text: str, box_selector_js: str, on_done) -> None:
+            text_json = _json.dumps(text)
+            js_find_box = f"""
             (() => {{
-                const cap = {cap_json};
-                if (cap) {{
-                    const box = document.querySelector('div[aria-label*="Escreva uma legenda"], div[aria-label*="Write a caption"], div[role="textbox"]');
-                    if (box) {{
-                        box.focus();
-                        document.execCommand('insertText', false, cap);
-                    }}
-                }}
-                for (const b of document.querySelectorAll('button,div[role="button"]')) {{
-                    const t = (b.innerText || '').trim();
-                    if (t === 'Compartilhar' || t === 'Share') {{ b.click(); return true; }}
-                }}
-                return false;
+                {box_selector_js}
+                if (!box) return JSON.stringify({{found: false}});
+                box.scrollIntoView({{block: 'center'}});
+                const r = box.getBoundingClientRect();
+                return JSON.stringify({{
+                    found: true,
+                    x: r.left + r.width / 2,
+                    y: r.top + r.height / 2,
+                    tag: box.tagName
+                }});
             }})()
             """
-            page.runJavaScript(js_cap_share, lambda ok: QTimer.singleShot(4000, lambda: _wait_done(0)))
+
+            def _after_find(raw) -> None:
+                try:
+                    info = _json.loads(raw) if isinstance(raw, str) else {}
+                except Exception:
+                    info = {}
+                if not info.get("found"):
+                    on_done(False)
+                    return
+
+                _send_trusted_click(float(info["x"]), float(info["y"]))
+
+                def _do_insert() -> None:
+                    js_ins = f"""
+                    (() => {{
+                        {box_selector_js}
+                        if (!box) return JSON.stringify({{ok: false, val: ''}});
+                        const txt = {text_json};
+                        box.focus();
+                        if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {{
+                            const proto = box.tagName === 'TEXTAREA'
+                                ? window.HTMLTextAreaElement.prototype
+                                : window.HTMLInputElement.prototype;
+                            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                            if (setter) setter.call(box, txt);
+                            else box.value = txt;
+                            box.dispatchEvent(new InputEvent('input', {{bubbles: true, data: txt, inputType: 'insertText'}}));
+                            box.dispatchEvent(new Event('change', {{bubbles: true}}));
+                            return JSON.stringify({{ok: (box.value || '').trim().length > 0, val: (box.value || '').trim()}});
+                        }}
+                        try {{
+                            const sel = window.getSelection();
+                            const range = document.createRange();
+                            range.selectNodeContents(box);
+                            sel.removeAllRanges();
+                            sel.addRange(range);
+                        }} catch (e) {{}}
+                        document.execCommand('insertText', false, txt);
+                        box.dispatchEvent(new InputEvent('input', {{bubbles: true, data: txt, inputType: 'insertText'}}));
+                        const cur = (box.innerText || box.textContent || '').trim();
+                        return JSON.stringify({{ok: cur.length > 0, val: cur}});
+                    }})()
+                    """
+
+                    def _after_ins(res_raw) -> None:
+                        try:
+                            res = _json.loads(res_raw) if isinstance(res_raw, str) else {}
+                        except Exception:
+                            res = {}
+                        if res.get("ok"):
+                            on_done(True)
+                            return
+                        # Fallback: trusted Ctrl+V paste via clipboard + QKeyEvent
+                        try:
+                            from PySide6.QtWidgets import QApplication
+                            from PySide6.QtGui import QKeyEvent
+                            from PySide6.QtCore import Qt, QEvent
+                            cb = QApplication.clipboard()
+                            if cb is not None:
+                                cb.setText(text)
+                            target = self._web_view.focusProxy() or self._web_view
+                            ev_p = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, "v")
+                            ev_r = QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, "v")
+                            QApplication.postEvent(target, ev_p)
+                            QApplication.postEvent(target, ev_r)
+                        except Exception:
+                            pass
+                        QTimer.singleShot(350, lambda: on_done(True))
+
+                    page.runJavaScript(js_ins, _after_ins)
+
+                QTimer.singleShot(280, _do_insert)
+
+            page.runJavaScript(js_find_box, _after_find)
+
+        def _step_caption_and_share() -> None:
+            self._set_worker_state("Publicando", "warn")
+
+            def _click_share() -> None:
+                js_share = """
+                (() => {
+                    for (const b of document.querySelectorAll('button,div[role="button"]')) {
+                        const t = (b.innerText || '').trim();
+                        if (t === 'Compartilhar' || t === 'Share') {
+                            const r = b.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                b.click();
+                                return JSON.stringify({ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2});
+                            }
+                        }
+                    }
+                    return JSON.stringify({ok: false});
+                })()
+                """
+
+                def _after_share(raw) -> None:
+                    try:
+                        info = _json.loads(raw) if isinstance(raw, str) else {}
+                    except Exception:
+                        info = {}
+                    if info.get("ok") and info.get("x") is not None:
+                        _send_trusted_click(float(info["x"]), float(info["y"]))
+                    QTimer.singleShot(4000, lambda: _wait_done(0))
+
+                page.runJavaScript(js_share, _after_share)
+
+            cap_text = (nxt.caption or "").strip()
+            if not cap_text:
+                _click_share()
+                return
+
+            cap_sel = """
+                const box = document.querySelector(
+                    'div[aria-label*="Escreva uma legenda" i], ' +
+                    'div[aria-label*="Write a caption" i], ' +
+                    'div[contenteditable="true"][aria-label*="legenda" i], ' +
+                    'div[contenteditable="true"][aria-label*="caption" i], ' +
+                    'textarea[aria-label*="legenda" i], ' +
+                    'textarea[aria-label*="caption" i], ' +
+                    'div[contenteditable="true"][role="textbox"], ' +
+                    'div[role="textbox"]'
+                );
+            """
+
+            def _after_cap(inserted: bool) -> None:
+                if not inserted:
+                    self._log("Aviso: caixa de legenda não encontrada; tentando compartilhar mesmo assim.")
+                else:
+                    self._log("Legenda preenchida no editor do Instagram.")
+                QTimer.singleShot(700, _click_share)
+
+            _insert_text_with_fallback(cap_text, cap_sel, _after_cap)
+
+        def _step_post_first_comment() -> None:
+            cmt_text = (nxt.first_comment or "").strip()
+            if not cmt_text:
+                _finish_ok()
+                return
+
+            self._log("Postando primeiro comentário no Reel publicado...")
+            cmt_sel = """
+                const box = document.querySelector(
+                    'textarea[aria-label*="Adicione um comentário" i], ' +
+                    'textarea[aria-label*="Add a comment" i], ' +
+                    'textarea[placeholder*="comentário" i], ' +
+                    'textarea[placeholder*="comment" i], ' +
+                    'div[contenteditable="true"][aria-label*="comentário" i], ' +
+                    'div[contenteditable="true"][aria-label*="comment" i]'
+                );
+            """
+
+            def _try_submit_comment(attempt: int) -> None:
+                if self._cancelled:
+                    _finish_ok()
+                    return
+
+                def _after_cmt_insert(inserted: bool) -> None:
+                    if not inserted:
+                        if attempt == 0:
+                            # Fecha modal "Reel compartilhado" e navega para o perfil -> último reel
+                            js_nav_profile = """
+                            (() => {
+                                const closeBtn = document.querySelector(
+                                    'svg[aria-label="Fechar" i], svg[aria-label="Close" i], ' +
+                                    'button[aria-label="Fechar" i], button[aria-label="Close" i]'
+                                );
+                                if (closeBtn) {
+                                    const btn = closeBtn.closest('button,div[role="button"]') || closeBtn;
+                                    btn.click();
+                                }
+                                const prof = document.querySelector(
+                                    'a[role="link"] svg[aria-label="Perfil" i], ' +
+                                    'a[role="link"] svg[aria-label="Profile" i], ' +
+                                    'a[role="link"] img[alt*="Foto do perfil" i], ' +
+                                    'a[role="link"] img[alt*="profile picture" i]'
+                                );
+                                if (prof) {
+                                    const a = prof.closest('a');
+                                    if (a) { a.click(); return 'profile'; }
+                                }
+                                return 'closed';
+                            })()
+                            """
+
+                            def _after_nav(_res) -> None:
+                                def _open_latest_reel() -> None:
+                                    js_open_reel = """
+                                    (() => {
+                                        const post = document.querySelector('a[href*="/reel/"], a[href*="/p/"]');
+                                        if (post) { post.click(); return true; }
+                                        return false;
+                                    })()
+                                    """
+                                    page.runJavaScript(
+                                        js_open_reel,
+                                        lambda _ok: QTimer.singleShot(2500, lambda: _try_submit_comment(1)),
+                                    )
+
+                                QTimer.singleShot(2500, _open_latest_reel)
+
+                            page.runJavaScript(js_nav_profile, _after_nav)
+                            return
+
+                        self._log("Aviso: campo de comentário não encontrado após publicar o Reel.")
+                        _finish_ok()
+                        return
+
+                    def _click_post_btn() -> None:
+                        js_pub = """
+                        (() => {
+                            for (const b of document.querySelectorAll('button,div[role="button"],input[type="submit"]')) {
+                                const t = (b.innerText || b.value || '').trim().toLowerCase();
+                                if (t === 'publicar' || t === 'post') {
+                                    const r = b.getBoundingClientRect();
+                                    if (r.width > 0 && r.height > 0) {
+                                        b.click();
+                                        return JSON.stringify({ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2});
+                                    }
+                                }
+                            }
+                            return JSON.stringify({ok: false});
+                        })()
+                        """
+
+                        def _after_pub(raw) -> None:
+                            try:
+                                info = _json.loads(raw) if isinstance(raw, str) else {}
+                            except Exception:
+                                info = {}
+                            if info.get("ok") and info.get("x") is not None:
+                                _send_trusted_click(float(info["x"]), float(info["y"]))
+                                self._log("✓ Primeiro comentário enviado.")
+                            else:
+                                # Fallback: pressiona Enter no campo de comentário
+                                try:
+                                    from PySide6.QtWidgets import QApplication
+                                    from PySide6.QtGui import QKeyEvent
+                                    from PySide6.QtCore import Qt, QEvent
+                                    target = self._web_view.focusProxy() or self._web_view
+                                    QApplication.postEvent(target, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier))
+                                    QApplication.postEvent(target, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier))
+                                    self._log("✓ Primeiro comentário enviado (Enter).")
+                                except Exception:
+                                    self._log("Aviso: botão 'Publicar' comentário não encontrado.")
+                            QTimer.singleShot(2200, _finish_ok)
+
+                        page.runJavaScript(js_pub, _after_pub)
+
+                    QTimer.singleShot(600, _click_post_btn)
+
+                _insert_text_with_fallback(cmt_text, cmt_sel, _after_cmt_insert)
+
+            _try_submit_comment(0)
 
         def _wait_done(polls: int) -> None:
             if self._cancelled:
@@ -1135,7 +1383,7 @@ class PosterPage(QWidget):
 
             def _after_chk(res) -> None:
                 if res == "done" or polls >= 20:
-                    _finish_ok()
+                    _step_post_first_comment()
                 else:
                     ch = ig_poster_browser.detect_challenge(self._web_view.url().toString(), str(res or ""))
                     if ch:
