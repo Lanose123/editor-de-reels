@@ -365,20 +365,30 @@ class PosterPage(QWidget):
 
     def _check_session(self) -> None:
         if self._web_view is not None:
+            import json as _json
+
             js = """
             (() => {
-                const url = location.href || '';
-                const hasLoginForm = !!document.querySelector('input[name="username"], input[name="password"]');
-                const hasNav = !!document.querySelector('svg[aria-label="New post"], svg[aria-label="Nova publicação"], svg[aria-label="Home"], svg[aria-label="Página inicial"], [aria-label="New post"], [aria-label="Nova publicação"]');
-                const text = (document.body && document.body.innerText ? document.body.innerText.slice(0, 2000) : '');
-                return { url, hasLoginForm, hasNav, text };
+                try {
+                    const url = location.href || '';
+                    const hasLoginForm = !!document.querySelector('input[name="username"], input[name="password"]');
+                    const hasNav = !!document.querySelector('svg[aria-label="New post"], svg[aria-label="Nova publicação"], svg[aria-label="Home"], svg[aria-label="Página inicial"], [aria-label="New post"], [aria-label="Nova publicação"]');
+                    const text = (document.body && document.body.innerText ? document.body.innerText.slice(0, 2000) : '');
+                    return JSON.stringify({ url, hasLoginForm, hasNav, text });
+                } catch (e) {
+                    return JSON.stringify({ error: String(e) });
+                }
             })()
             """
 
-            def _on_res(res) -> None:
-                if not isinstance(res, dict):
+            def _on_res(raw) -> None:
+                try:
+                    res = _json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+                except Exception:
+                    res = {}
+                if not res or res.get("error"):
                     self._set_session_badge("Erro", "bad")
-                    self._log("Não foi possível ler o estado da página.")
+                    self._log(f"Não foi possível ler o estado da página: {res.get('error', raw)}")
                     return
                 url = str(res.get("url", ""))
                 txt = str(res.get("text", ""))
@@ -836,40 +846,66 @@ class PosterPage(QWidget):
         def _step_select_file(attempts: int = 0) -> None:
             js_file = """
             (() => {
-                for (const el of document.querySelectorAll('span,a,button,div[role="button"]')) {
-                    const t = (el.innerText || '').trim().toLowerCase();
-                    if (t === 'publicação' || t === 'post') {
-                        el.click();
-                        return { action: 'submenu' };
-                    }
-                }
-                for (const el of document.querySelectorAll('button,div[role="button"]')) {
-                    const t = (el.innerText || '').trim().toLowerCase();
-                    if (t.includes('selecionar do computador') || t.includes('select from computer')) {
-                        const r = el.getBoundingClientRect();
-                        if (r.width > 0 && r.height > 0) {
-                            return { action: 'click_coords', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                try {
+                    const dlg = document.querySelector('[role="dialog"]') || document;
+                    for (const el of dlg.querySelectorAll('button,div[role="button"]')) {
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        if (
+                            t.includes('selecionar no computador') ||
+                            t.includes('selecionar do computador') ||
+                            t.includes('select from computer') ||
+                            t.includes('selecionar arquivo') ||
+                            t.includes('select file')
+                        ) {
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                return JSON.stringify({ action: 'click_coords', x: r.left + r.width / 2, y: r.top + r.height / 2 });
+                            }
                         }
                     }
+                    for (const el of document.querySelectorAll('span,a,button,div[role="button"]')) {
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        if (t === 'publicação' || t === 'post' || t === 'reel') {
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                el.click();
+                                return JSON.stringify({ action: 'submenu' });
+                            }
+                        }
+                    }
+                    const btns = Array.from(dlg.querySelectorAll('button')).filter(b => {
+                        const t = (b.innerText || '').trim().toLowerCase();
+                        const r = b.getBoundingClientRect();
+                        return r.width > 60 && r.height > 20 && t && !t.includes('fechar') && !t.includes('close');
+                    });
+                    if (btns.length > 0) {
+                        const r = btns[0].getBoundingClientRect();
+                        return JSON.stringify({ action: 'click_coords', x: r.left + r.width / 2, y: r.top + r.height / 2 });
+                    }
+                    return JSON.stringify({ action: 'not_found' });
+                } catch (e) {
+                    return JSON.stringify({ action: 'error', err: String(e) });
                 }
-                return { action: 'not_found' };
             })()
             """
 
-            def _on_file_pos(res) -> None:
-                if isinstance(res, dict):
-                    act = res.get("action")
-                    if act == "submenu" and attempts < 3:
-                        QTimer.singleShot(800, lambda: _step_select_file(attempts + 1))
-                        return
-                    if act == "click_coords":
-                        _send_trusted_click(float(res["x"]), float(res["y"]))
-                        QTimer.singleShot(3500, lambda: _step_next(0))
-                        return
-                if attempts < 3:
+            def _on_file_pos(raw) -> None:
+                try:
+                    res = _json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+                except Exception:
+                    res = {}
+                act = res.get("action")
+                if act == "submenu" and attempts < 3:
+                    QTimer.singleShot(900, lambda: _step_select_file(attempts + 1))
+                    return
+                if act == "click_coords":
+                    _send_trusted_click(float(res["x"]), float(res["y"]))
+                    QTimer.singleShot(3500, lambda: _step_next(0))
+                    return
+                if attempts < 4:
                     QTimer.singleShot(1000, lambda: _step_select_file(attempts + 1))
                 else:
-                    _finish_err("Botão 'Selecionar do computador' não encontrado no modal.")
+                    _finish_err("Botão 'Selecionar no/do computador' não encontrado no modal.")
 
             page.runJavaScript(js_file, _on_file_pos)
 
