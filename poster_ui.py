@@ -815,21 +815,63 @@ class PosterPage(QWidget):
         })()
         """
 
-        def _step_select_file() -> None:
+        def _send_trusted_click(x: float, y: float) -> None:
+            from PySide6.QtCore import QEvent, QPointF
+            from PySide6.QtGui import QMouseEvent
+            from PySide6.QtWidgets import QApplication
+
+            target = self._web_view.focusProxy() or self._web_view
+            pt = QPointF(x, y)
+            g_pt = QPointF(target.mapToGlobal(pt.toPoint()))
+            for ev_type, btn_state in (
+                (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
+                (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton),
+            ):
+                ev = QMouseEvent(
+                    ev_type, pt, g_pt,
+                    Qt.MouseButton.LeftButton, btn_state, Qt.KeyboardModifier.NoModifier,
+                )
+                QApplication.sendEvent(target, ev)
+
+        def _step_select_file(attempts: int = 0) -> None:
             js_file = """
             (() => {
-                for (const el of document.querySelectorAll('button,div[role="button"],span')) {
+                for (const el of document.querySelectorAll('span,a,button,div[role="button"]')) {
                     const t = (el.innerText || '').trim().toLowerCase();
-                    if (t.includes('selecionar do computador') || t.includes('select from computer')) {
-                        el.click(); return 'clicked_btn';
+                    if (t === 'publicação' || t === 'post') {
+                        el.click();
+                        return { action: 'submenu' };
                     }
                 }
-                const inp = document.querySelector('input[type="file"]');
-                if (inp) { inp.click(); return 'clicked_input'; }
-                return 'not_found';
+                for (const el of document.querySelectorAll('button,div[role="button"]')) {
+                    const t = (el.innerText || '').trim().toLowerCase();
+                    if (t.includes('selecionar do computador') || t.includes('select from computer')) {
+                        const r = el.getBoundingClientRect();
+                        if (r.width > 0 && r.height > 0) {
+                            return { action: 'click_coords', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                        }
+                    }
+                }
+                return { action: 'not_found' };
             })()
             """
-            page.runJavaScript(js_file, lambda r: QTimer.singleShot(3500, lambda: _step_next(0)))
+
+            def _on_file_pos(res) -> None:
+                if isinstance(res, dict):
+                    act = res.get("action")
+                    if act == "submenu" and attempts < 3:
+                        QTimer.singleShot(800, lambda: _step_select_file(attempts + 1))
+                        return
+                    if act == "click_coords":
+                        _send_trusted_click(float(res["x"]), float(res["y"]))
+                        QTimer.singleShot(3500, lambda: _step_next(0))
+                        return
+                if attempts < 3:
+                    QTimer.singleShot(1000, lambda: _step_select_file(attempts + 1))
+                else:
+                    _finish_err("Botão 'Selecionar do computador' não encontrado no modal.")
+
+            page.runJavaScript(js_file, _on_file_pos)
 
         def _step_next(tries: int) -> None:
             if self._cancelled:
