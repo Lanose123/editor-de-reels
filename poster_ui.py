@@ -900,7 +900,7 @@ class PosterPage(QWidget):
                     return
                 if act == "click_coords":
                     _send_trusted_click(float(res["x"]), float(res["y"]))
-                    QTimer.singleShot(3500, lambda: _step_next(0))
+                    QTimer.singleShot(3500, lambda: _step_set_original(0))
                     return
                 if attempts < 4:
                     QTimer.singleShot(1000, lambda: _step_select_file(attempts + 1))
@@ -908,6 +908,71 @@ class PosterPage(QWidget):
                     _finish_err("Botão 'Selecionar no/do computador' não encontrado no modal.")
 
             page.runJavaScript(js_file, _on_file_pos)
+
+        def _step_set_original(tries: int) -> None:
+            if self._cancelled:
+                _finish_err("Cancelado pelo usuário.")
+                return
+            js_crop = """
+            (() => {
+                try {
+                    const dlg = document.querySelector('[role="dialog"]') || document;
+                    for (const b of dlg.querySelectorAll('button,div[role="button"]')) {
+                        const t = (b.innerText || '').trim();
+                        if (t === 'OK' || t === 'Ok') { b.click(); return 'ok_modal'; }
+                    }
+                    // Se o menu de proporção já estiver aberto, clica em "Original"
+                    for (const el of document.querySelectorAll('span,button,div[role="button"],div[role="menuitem"]')) {
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        if (t === 'original') {
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                el.click();
+                                return 'picked_original';
+                            }
+                        }
+                    }
+                    // Caso contrário, abre o botão de corte/proporção ("Selecionar corte" / "Select crop")
+                    const cropSels = [
+                        'svg[aria-label="Selecionar corte"]',
+                        'svg[aria-label="Select crop"]',
+                        '[aria-label*="corte" i]',
+                        '[aria-label*="crop" i]',
+                        'svg[aria-label*="proporção" i]'
+                    ];
+                    for (const s of cropSels) {
+                        const el = dlg.querySelector(s);
+                        if (el) {
+                            (el.closest('button,div[role="button"]') || el).click();
+                            return 'opened_crop';
+                        }
+                    }
+                    // Verifica se já está na tela de corte ("Avançar" visível) aguardando carregar
+                    for (const b of dlg.querySelectorAll('button,div[role="button"]')) {
+                        const t = (b.innerText || '').trim();
+                        if (t === 'Avançar' || t === 'Next') return 'waiting_crop_btn';
+                    }
+                    return 'not_ready';
+                } catch (e) {
+                    return 'error';
+                }
+            })()
+            """
+
+            def _after_crop(res) -> None:
+                if res == "picked_original":
+                    self._log("Proporção 'Original' selecionada.")
+                    QTimer.singleShot(800, lambda: _step_next(0))
+                elif res in ("ok_modal", "opened_crop") and tries < 6:
+                    QTimer.singleShot(900, lambda: _step_set_original(tries + 1))
+                elif res == "waiting_crop_btn" and tries < 3:
+                    QTimer.singleShot(1000, lambda: _step_set_original(tries + 1))
+                elif res == "not_ready" and tries < 6:
+                    QTimer.singleShot(1200, lambda: _step_set_original(tries + 1))
+                else:
+                    _step_next(0)
+
+            page.runJavaScript(js_crop, _after_crop)
 
         def _step_next(tries: int) -> None:
             if self._cancelled:

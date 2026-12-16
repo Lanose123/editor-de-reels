@@ -321,6 +321,23 @@ class PlaywrightInstagramDriver:
             p.wait_for_timeout(3500)
             self._assert_safe()
 
+            # 2.5) Selecionar proporção "Original" no corte antes de avançar
+            for crop_sel in (
+                'svg[aria-label="Selecionar corte"]',
+                'svg[aria-label="Select crop"]',
+                '[aria-label*="corte" i]',
+                '[aria-label*="crop" i]',
+            ):
+                cloc = p.locator(crop_sel).first
+                if cloc.count() > 0 and cloc.is_visible():
+                    cloc.click(timeout=3000)
+                    p.wait_for_timeout(700)
+                    orig = p.locator('span:text-is("Original"), button:has-text("Original"), div[role="button"]:has-text("Original")').first
+                    if orig.count() > 0 and orig.is_visible():
+                        orig.click(timeout=3000)
+                        p.wait_for_timeout(600)
+                    break
+
             # 3) Avançar telas de corte / filtros ("Avançar" / "Next")
             for _ in range(3):
                 advanced = False
