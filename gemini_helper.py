@@ -45,32 +45,56 @@ def set_api_key(key: str) -> None:
 
 
 def _call_gemini(prompt: str, api_key: str | None = None) -> str:
+    import time
+
     key = (api_key or get_api_key()).strip()
     if not key:
         raise RuntimeError("Chave da API do Gemini não configurada. Adicione em ⚙ Config AI.")
-    model = get_model()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-    payload = {
+
+    primary = get_model()
+    candidates = [primary] + [mid for _, mid in AVAILABLE_MODELS if mid != primary]
+    payload_bytes = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.9},
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"Erro Gemini ({e.code}): {body[:200]}") from e
-    cands = data.get("candidates") or []
-    if not cands:
-        raise RuntimeError("Gemini não retornou resposta.")
-    parts = (cands[0].get("content") or {}).get("parts") or []
-    return "".join(p.get("text", "") for p in parts).strip()
+    }).encode("utf-8")
+
+    last_err: Exception | None = None
+    for idx, model in enumerate(candidates):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        for attempt in range(2):
+            req = urllib.request.Request(
+                url,
+                data=payload_bytes,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                cands = data.get("candidates") or []
+                if not cands:
+                    raise RuntimeError("Gemini não retornou resposta.")
+                parts = (cands[0].get("content") or {}).get("parts") or []
+                return "".join(p.get("text", "") for p in parts).strip()
+            except urllib.error.HTTPError as e:
+                body = e.read().decode("utf-8", errors="ignore")
+                last_err = RuntimeError(f"Erro Gemini ({e.code} em {model}): {body[:200]}")
+                if e.code in (429, 500, 502, 503, 504):
+                    if attempt == 0:
+                        time.sleep(1.0 + idx * 0.3)
+                        continue
+                    break  # tenta próximo modelo de fallback
+                raise last_err from e
+            except urllib.error.URLError as e:
+                last_err = RuntimeError(f"Erro de conexão Gemini ({model}): {e.reason}")
+                if attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                break
+
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("Gemini indisponível no momento.")
 
 
 def _profile_context(profile: profiles.ModelProfile) -> str:
