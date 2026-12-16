@@ -1,0 +1,691 @@
+"""Aba 📤 Postador em Massa: fila persistente, navegador embutido/persistente e scheduler com jitter."""
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+import ig_poster_browser
+import poster_queue
+import profiles
+import ui_common
+
+RAIZ = Path(__file__).resolve().parent
+DEFAULT_SESSIONS_DIR = RAIZ / "poster_sessions"
+
+
+class PosterPage(QWidget):
+    """Aba Postador em Massa com navegador embutido/persistente e publicação espaçada."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.profile: profiles.ModelProfile | None = None
+        self.queue = poster_queue.PostQueue()
+        self.queue_file: Path = RAIZ / "edicoes" / "poster_queue.json"
+        self.pool = QThreadPool.globalInstance()
+        self._active_workers: list[ui_common.Worker] = []
+
+        self._driver: ig_poster_browser.PlaywrightInstagramDriver | None = None
+        self._web_view = None
+        self._web_profile = None
+        self._state: str = "Idle"  # Idle | Aguardando janela | Fazendo upload | Publicando | Pausado | Erro
+        self._countdown_sec: int = 0
+        self._paused: bool = False
+        self._cancelled: bool = False
+        self._posting_now: bool = False
+        self._current_item_idx: int = -1
+
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(1000)
+        self._tick_timer.timeout.connect(self._on_tick)
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setHandleWidth(1)
+        split.setChildrenCollapsible(False)
+
+        # ==========================================================
+        # COLUNA ESQUERDA: Fila e Anexação de Mídia
+        # ==========================================================
+        left = QFrame()
+        left.setMinimumWidth(250)
+        left.setStyleSheet("QFrame { background: #161922; border: none; }")
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(10, 10, 10, 10)
+        ll.setSpacing(8)
+
+        lbl_q = QLabel("Fila de Postagem (Reels)")
+        lbl_q.setObjectName("section")
+        ll.addWidget(lbl_q)
+
+        row_add = QHBoxLayout()
+        b_add_v = QPushButton("+ Vídeos (.mp4)")
+        b_add_v.clicked.connect(self._add_videos)
+        b_imp_p = QPushButton("Importar .reelsproj")
+        b_imp_p.clicked.connect(self._import_reelsproj)
+        row_add.addWidget(b_add_v)
+        row_add.addWidget(b_imp_p)
+        ll.addLayout(row_add)
+
+        self.queue_list = QListWidget()
+        self.queue_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.queue_list.setWordWrap(True)
+        self.queue_list.currentRowChanged.connect(self._on_select_item)
+        ll.addWidget(self.queue_list, 2)
+
+        row_ord = QHBoxLayout()
+        b_up = QPushButton("▲")
+        b_up.setToolTip("Subir")
+        b_up.clicked.connect(self._move_up)
+        b_dn = QPushButton("▼")
+        b_dn.setToolTip("Descer")
+        b_dn.clicked.connect(self._move_down)
+        b_dup = QPushButton("Duplicar")
+        b_dup.clicked.connect(self._duplicate_item)
+        b_rem = QPushButton("Remover")
+        b_rem.clicked.connect(self._remove_item)
+        row_ord.addWidget(b_up)
+        row_ord.addWidget(b_dn)
+        row_ord.addWidget(b_dup)
+        row_ord.addWidget(b_rem)
+        ll.addLayout(row_ord)
+
+        row_io = QHBoxLayout()
+        b_save_q = QPushButton("Salvar Fila")
+        b_save_q.clicked.connect(self._save_queue_dialog)
+        b_load_q = QPushButton("Carregar Fila")
+        b_load_q.clicked.connect(self._load_queue_dialog)
+        row_io.addWidget(b_save_q)
+        row_io.addWidget(b_load_q)
+        ll.addLayout(row_io)
+
+        # Edição rápida do item selecionado
+        c_ed, el_ed = ui_common.card("Edição rápida do item")
+        el_ed.addWidget(QLabel("Legenda do post"))
+        self.cap_edit = QTextEdit()
+        self.cap_edit.setMaximumHeight(68)
+        self.cap_edit.textChanged.connect(self._on_item_text_edited)
+        el_ed.addWidget(self.cap_edit)
+        el_ed.addWidget(QLabel("1º Comentário (opcional — CTA/ponte)"))
+        self.comment_edit = QLineEdit()
+        self.comment_edit.setPlaceholderText("Ex.: O link tá na bio 🔗")
+        self.comment_edit.textChanged.connect(self._on_item_text_edited)
+        el_ed.addWidget(self.comment_edit)
+        self.item_err_lbl = QLabel("")
+        self.item_err_lbl.setStyleSheet("color: #F87171; font-size: 8.5pt;")
+        self.item_err_lbl.setWordWrap(True)
+        el_ed.addWidget(self.item_err_lbl)
+        ll.addWidget(c_ed)
+
+        split.addWidget(left)
+
+        # ==========================================================
+        # CENTRO: Navegador Embutido / Sessão Persistente + Logs
+        # ==========================================================
+        center = QFrame()
+        center.setStyleSheet("QFrame { background: #0B0D12; border: none; }")
+        cl = QVBoxLayout(center)
+        cl.setContentsMargins(12, 10, 12, 10)
+        cl.setSpacing(8)
+
+        nav_bar = QHBoxLayout()
+        self.session_lbl = QLabel("Sessão: padrão")
+        self.session_lbl.setStyleSheet("color: #93C5FD; font-weight: 600;")
+        self.btn_open_ig = QPushButton("🌐 Abrir Instagram (Login)")
+        self.btn_open_ig.setObjectName("primary")
+        self.btn_open_ig.clicked.connect(self._open_instagram)
+        self.btn_check_ig = QPushButton("🔄 Verificar Sessão")
+        self.btn_check_ig.clicked.connect(self._check_session)
+        self.session_status_lbl = ui_common.badge("Aguardando", "neutral")
+        nav_bar.addWidget(self.session_lbl, 1)
+        nav_bar.addWidget(self.btn_open_ig)
+        nav_bar.addWidget(self.btn_check_ig)
+        nav_bar.addWidget(self.session_status_lbl)
+        cl.addLayout(nav_bar)
+
+        # Área do navegador embutido (QtWebEngine se disponível, senão painel de sessão Playwright)
+        self.browser_box = QFrame()
+        self.browser_box.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }")
+        bl = QVBoxLayout(self.browser_box)
+        bl.setContentsMargins(6, 6, 6, 6)
+        self._init_browser_widget(bl)
+        cl.addWidget(self.browser_box, 3)
+
+        log_hdr = QLabel("Log de Eventos")
+        log_hdr.setObjectName("section")
+        cl.addWidget(log_hdr)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumHeight(150)
+        self.log_view.setStyleSheet("background: #0F1117; border: 1px solid #2A2F3D; border-radius: 8px; font-family: monospace; font-size: 8.5pt;")
+        cl.addWidget(self.log_view, 1)
+
+        split.addWidget(center)
+
+        # ==========================================================
+        # DIREITA: Motor de Publicação Espaçada (Scheduler + Jitter)
+        # ==========================================================
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(260)
+
+        right = QFrame()
+        right.setStyleSheet("QFrame { background: #161922; border: none; }")
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(12, 10, 12, 12)
+        rl.setSpacing(10)
+
+        c_st, sl = ui_common.card("Status do Postador")
+        self.worker_badge = ui_common.badge("Idle", "neutral")
+        self.countdown_lbl = QLabel("Próxima postagem: —")
+        self.countdown_lbl.setStyleSheet("font-size: 11pt; font-weight: 700; color: #F1F3F9;")
+        sl.addWidget(self.worker_badge)
+        sl.addWidget(self.countdown_lbl)
+        rl.addWidget(c_st)
+
+        c_cfg, cfgl = ui_common.card("Intervalo e Segurança")
+        self.spin_min = QSpinBox()
+        self.spin_min.setRange(1, 720)
+        self.spin_min.setValue(self.queue.config.min_interval_minutes)
+        self.spin_min.setSuffix(" min")
+        self.spin_max = QSpinBox()
+        self.spin_max.setRange(1, 720)
+        self.spin_max.setValue(self.queue.config.max_interval_minutes)
+        self.spin_max.setSuffix(" min")
+        self.spin_jit = QSpinBox()
+        self.spin_jit.setRange(0, 1800)
+        self.spin_jit.setValue(self.queue.config.jitter_seconds)
+        self.spin_jit.setSuffix(" s")
+        self.spin_retries = QSpinBox()
+        self.spin_retries.setRange(0, 5)
+        self.spin_retries.setValue(self.queue.config.max_retries)
+
+        self.cb_pause_chal = QCheckBox("Pausar em desafio/bloqueio")
+        self.cb_pause_chal.setChecked(self.queue.config.pause_on_challenge)
+        self.cb_block_media = QCheckBox("Bloquear mídias pesadas")
+        self.cb_block_media.setChecked(self.queue.config.block_heavy_media)
+        self.proxy_edit = QLineEdit()
+        self.proxy_edit.setPlaceholderText("Proxy opcional (http://user:pass@host:port)")
+
+        for w in (self.spin_min, self.spin_max, self.spin_jit, self.spin_retries):
+            w.valueChanged.connect(self._sync_config_from_ui)
+        self.cb_pause_chal.toggled.connect(self._sync_config_from_ui)
+        self.cb_block_media.toggled.connect(self._sync_config_from_ui)
+        self.proxy_edit.textChanged.connect(self._sync_config_from_ui)
+
+        cfgl.addWidget(QLabel("Intervalo mínimo (min)"))
+        cfgl.addWidget(self.spin_min)
+        cfgl.addWidget(QLabel("Intervalo máximo (min)"))
+        cfgl.addWidget(self.spin_max)
+        cfgl.addWidget(QLabel("Jitter aleatório (± seg)"))
+        cfgl.addWidget(self.spin_jit)
+        cfgl.addWidget(QLabel("Tentativas (retry)"))
+        cfgl.addWidget(self.spin_retries)
+        cfgl.addWidget(self.cb_pause_chal)
+        cfgl.addWidget(self.cb_block_media)
+        cfgl.addWidget(QLabel("Proxy"))
+        cfgl.addWidget(self.proxy_edit)
+        rl.addWidget(c_cfg)
+
+        self.btn_start = QPushButton("▶  Iniciar Fila")
+        self.btn_start.setObjectName("primary")
+        self.btn_start.setMinimumHeight(36)
+        self.btn_start.clicked.connect(self._start_queue)
+
+        self.btn_pause = QPushButton("⏸  Pausar")
+        self.btn_pause.clicked.connect(self._toggle_pause)
+        self.btn_pause.setEnabled(False)
+
+        self.btn_now = QPushButton("⚡  Postar Próximo Agora (Teste)")
+        self.btn_now.clicked.connect(self._post_next_now)
+
+        self.btn_cancel = QPushButton("⏹  Cancelar")
+        self.btn_cancel.clicked.connect(self._cancel_queue)
+        self.btn_cancel.setEnabled(False)
+
+        rl.addWidget(self.btn_start)
+        rl.addWidget(self.btn_pause)
+        rl.addWidget(self.btn_now)
+        rl.addWidget(self.btn_cancel)
+        rl.addStretch(1)
+
+        right_scroll.setWidget(right)
+        split.addWidget(right_scroll)
+        split.setSizes([280, 460, 280])
+        root.addWidget(split)
+
+        if self.queue_file.exists():
+            self._load_queue_path(self.queue_file)
+
+    # ---------- Navegador Embutido / Sessão ----------
+
+    def _session_dir(self) -> Path:
+        if self.profile is not None:
+            return self.profile.folder / "ig_browser"
+        return DEFAULT_SESSIONS_DIR / "default"
+
+    def _init_browser_widget(self, layout: QVBoxLayout) -> None:
+        if ig_poster_browser.has_qt_webengine():
+            try:
+                from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+                from PySide6.QtWebEngineWidgets import QWebEngineView
+
+                self._web_profile = QWebEngineProfile("InstagramPoster", self)
+                self._web_profile.setPersistentStoragePath(str(self._session_dir() / "qt_storage"))
+                self._web_profile.setCachePath(str(self._session_dir() / "qt_cache"))
+                self._web_profile.setPersistentCookiesPolicy(
+                    QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
+                )
+                page = QWebEnginePage(self._web_profile, self)
+                self._web_view = QWebEngineView(self)
+                self._web_view.setPage(page)
+                self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
+                layout.addWidget(self._web_view, 1)
+                self._log("Navegador embutido QtWebEngine inicializado com sessão persistente.")
+                return
+            except Exception as exc:
+                self._log(f"Aviso: QtWebEngine indisponível ({exc}); usando Playwright persistente.")
+
+        info = QLabel(
+            "Sessão Persistente do Instagram (Chromium isolado)\n\n"
+            "Clique em '🌐 Abrir Instagram (Login)' acima para entrar na sua conta.\n"
+            "Os cookies e a sessão ficam salvos localmente para as próximas postagens."
+        )
+        info.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        info.setWordWrap(True)
+        info.setStyleSheet("color: #8E94A5; padding: 20px;")
+        layout.addWidget(info, 1)
+
+    def _get_driver(self) -> ig_poster_browser.PlaywrightInstagramDriver:
+        if self._driver is None:
+            self._driver = ig_poster_browser.PlaywrightInstagramDriver(
+                session_dir=self._session_dir(),
+                proxy_server=self.queue.config.proxy_server,
+                block_heavy_media=self.queue.config.block_heavy_media,
+                headless=False,
+            )
+        return self._driver
+
+    def _open_instagram(self) -> None:
+        if self._web_view is not None:
+            self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
+        if not ig_poster_browser.has_playwright():
+            QMessageBox.information(
+                self,
+                "Playwright necessário",
+                "Instale o Playwright para automação de upload:\n"
+                "pip install playwright && playwright install chromium",
+            )
+            return
+        try:
+            self._get_driver().open_login()
+            self._log(f"Navegador aberto com perfil persistente em {self._session_dir()}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Erro no navegador", str(exc))
+
+    def _check_session(self) -> None:
+        if not ig_poster_browser.has_playwright():
+            self._set_session_badge("Sem Playwright", "warn")
+            return
+        try:
+            ok, msg = self._get_driver().check_session()
+            self._set_session_badge("Sessão ativa" if ok else "Login pendente", "ok" if ok else "warn")
+            self._log(msg)
+        except Exception as exc:
+            self._set_session_badge("Erro", "bad")
+            self._log(f"Erro ao verificar sessão: {exc}")
+
+    def _set_session_badge(self, text: str, kind: str) -> None:
+        self.session_status_lbl.setText(text)
+        self.session_status_lbl.setObjectName(f"badge_{kind}")
+        self.session_status_lbl.style().unpolish(self.session_status_lbl)
+        self.session_status_lbl.style().polish(self.session_status_lbl)
+
+    # ---------- Perfil e Fila ----------
+
+    def set_profile(self, prof: profiles.ModelProfile | None) -> None:
+        self.profile = prof
+        if prof is not None:
+            self.session_lbl.setText(f"Sessão: {prof.name}")
+            self.queue_file = prof.folder / "poster_queue.json"
+        else:
+            self.session_lbl.setText("Sessão: padrão")
+            self.queue_file = RAIZ / "edicoes" / "poster_queue.json"
+        if self._driver is not None:
+            self._driver.close()
+            self._driver = None
+        if self.queue_file.exists():
+            self._load_queue_path(self.queue_file)
+
+    def _add_videos(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Selecionar vídeos .mp4", "", "Vídeos (*.mp4 *.mov *.m4v)"
+        )
+        if files:
+            self.queue.add_videos(files)
+            self._refresh_queue_list()
+            self._autosave()
+
+    def _import_reelsproj(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Importar de projeto .reelsproj", "", "Projeto (*.reelsproj)"
+        )
+        if not path:
+            return
+        try:
+            added = self.queue.import_from_reelsproj(path)
+            self._refresh_queue_list()
+            self._autosave()
+            self._log(f"{len(added)} vídeos importados de {Path(path).name}.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Erro ao importar", str(exc))
+
+    def _save_queue_dialog(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Salvar fila", str(self.queue_file), "JSON (*.json)")
+        if path:
+            self.queue.save(path)
+            self._log(f"Fila salva em {path}.")
+
+    def _load_queue_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Carregar fila", str(self.queue_file.parent), "JSON (*.json)")
+        if path:
+            self._load_queue_path(Path(path))
+
+    def _load_queue_path(self, path: Path) -> None:
+        try:
+            self.queue = poster_queue.PostQueue.load(path)
+            self._sync_ui_from_config()
+            self._refresh_queue_list()
+            self._log(f"Fila carregada ({len(self.queue.items)} itens).")
+        except Exception as exc:
+            self._log(f"Erro ao carregar fila: {exc}")
+
+    def _autosave(self) -> None:
+        try:
+            self.queue.save(self.queue_file)
+        except Exception:
+            pass
+
+    def _refresh_queue_list(self) -> None:
+        cur = self.queue_list.currentRow()
+        self.queue_list.clear()
+        icons = {"queued": "🕒", "running": "🚀", "posted": "✅", "failed": "❌", "paused": "⏸"}
+        for idx, it in enumerate(self.queue.items, 1):
+            ic = icons.get(it.status, "•")
+            name = Path(it.video_path).name if it.video_path else "(sem vídeo)"
+            extra = it.posted_at or it.scheduled_for or it.status
+            self.queue_list.addItem(QListWidgetItem(f"{ic} {idx}. {name}  [{it.status}]\n    {extra}"))
+        if 0 <= cur < len(self.queue.items):
+            self.queue_list.setCurrentRow(cur)
+        elif self.queue.items:
+            self.queue_list.setCurrentRow(0)
+
+    def _on_select_item(self, row: int) -> None:
+        self._current_item_idx = row
+        if not (0 <= row < len(self.queue.items)):
+            self.cap_edit.clear()
+            self.comment_edit.clear()
+            self.item_err_lbl.clear()
+            return
+        it = self.queue.items[row]
+        self.cap_edit.blockSignals(True)
+        self.comment_edit.blockSignals(True)
+        self.cap_edit.setPlainText(it.caption)
+        self.comment_edit.setText(it.first_comment)
+        self.item_err_lbl.setText(it.error_log)
+        self.cap_edit.blockSignals(False)
+        self.comment_edit.blockSignals(False)
+
+    def _on_item_text_edited(self) -> None:
+        if not (0 <= self._current_item_idx < len(self.queue.items)):
+            return
+        it = self.queue.items[self._current_item_idx]
+        it.caption = self.cap_edit.toPlainText()
+        it.first_comment = self.comment_edit.text()
+        self._autosave()
+
+    def _move_up(self) -> None:
+        row = self.queue_list.currentRow()
+        new_r = self.queue.move_up(row)
+        self._refresh_queue_list()
+        self.queue_list.setCurrentRow(new_r)
+        self._autosave()
+
+    def _move_down(self) -> None:
+        row = self.queue_list.currentRow()
+        new_r = self.queue.move_down(row)
+        self._refresh_queue_list()
+        self.queue_list.setCurrentRow(new_r)
+        self._autosave()
+
+    def _duplicate_item(self) -> None:
+        row = self.queue_list.currentRow()
+        if self.queue.duplicate(row) is not None:
+            self._refresh_queue_list()
+            self.queue_list.setCurrentRow(row + 1)
+            self._autosave()
+
+    def _remove_item(self) -> None:
+        row = self.queue_list.currentRow()
+        if 0 <= row < len(self.queue.items):
+            self.queue.remove(row)
+            self._refresh_queue_list()
+            self._autosave()
+
+    # ---------- Config & Scheduler ----------
+
+    def _sync_config_from_ui(self) -> None:
+        cfg = self.queue.config
+        cfg.min_interval_minutes = self.spin_min.value()
+        cfg.max_interval_minutes = max(cfg.min_interval_minutes, self.spin_max.value())
+        cfg.jitter_seconds = self.spin_jit.value()
+        cfg.max_retries = self.spin_retries.value()
+        cfg.pause_on_challenge = self.cb_pause_chal.isChecked()
+        cfg.block_heavy_media = self.cb_block_media.isChecked()
+        cfg.proxy_server = self.proxy_edit.text().strip()
+        self._autosave()
+
+    def _sync_ui_from_config(self) -> None:
+        cfg = self.queue.config
+        for w in (self.spin_min, self.spin_max, self.spin_jit, self.spin_retries,
+                  self.cb_pause_chal, self.cb_block_media, self.proxy_edit):
+            w.blockSignals(True)
+        self.spin_min.setValue(cfg.min_interval_minutes)
+        self.spin_max.setValue(cfg.max_interval_minutes)
+        self.spin_jit.setValue(cfg.jitter_seconds)
+        self.spin_retries.setValue(cfg.max_retries)
+        self.cb_pause_chal.setChecked(cfg.pause_on_challenge)
+        self.cb_block_media.setChecked(cfg.block_heavy_media)
+        self.proxy_edit.setText(cfg.proxy_server)
+        for w in (self.spin_min, self.spin_max, self.spin_jit, self.spin_retries,
+                  self.cb_pause_chal, self.cb_block_media, self.proxy_edit):
+            w.blockSignals(False)
+
+    def _set_worker_state(self, state: str, kind: str = "neutral") -> None:
+        self._state = state
+        self.worker_badge.setText(state)
+        self.worker_badge.setObjectName(f"badge_{kind}")
+        self.worker_badge.style().unpolish(self.worker_badge)
+        self.worker_badge.style().polish(self.worker_badge)
+
+    def _log(self, msg: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        self.log_view.appendPlainText(f"[{ts}] {msg}")
+
+    def _start_queue(self) -> None:
+        if self.queue.next_pending() is None:
+            QMessageBox.information(self, "Fila vazia", "Não há vídeos pendentes na fila.")
+            return
+        self._cancelled = False
+        self._paused = False
+        self.btn_start.setEnabled(False)
+        self.btn_pause.setEnabled(True)
+        self.btn_pause.setText("⏸  Pausar")
+        self.btn_cancel.setEnabled(True)
+        self._schedule_or_finish()
+
+    def _schedule_or_finish(self) -> None:
+        if self._cancelled:
+            self._finish_queue("Idle")
+            return
+        nxt, delay = self.queue.schedule_next_item()
+        if nxt is None:
+            self._finish_queue("Idle")
+            self._log("Todos os vídeos da fila foram processados.")
+            return
+        self._countdown_sec = delay
+        self._set_worker_state("Aguardando janela", "warn")
+        self._refresh_queue_list()
+        self._autosave()
+        self._log(f"Próximo agendado ({Path(nxt.video_path).name}) em {delay // 60}m {delay % 60}s.")
+        if not self._tick_timer.isActive():
+            self._tick_timer.start()
+
+    def _on_tick(self) -> None:
+        if self._paused or self._posting_now or self._cancelled:
+            return
+        if self._countdown_sec > 0:
+            self._countdown_sec -= 1
+            m, s = divmod(self._countdown_sec, 60)
+            h, m = divmod(m, 60)
+            self.countdown_lbl.setText(f"Próxima postagem: {h:02d}:{m:02d}:{s:02d}")
+            return
+        self._tick_timer.stop()
+        self._post_next_now(schedule_after=True)
+
+    def _toggle_pause(self) -> None:
+        self._paused = not self._paused
+        if self._paused:
+            self._set_worker_state("Pausado", "warn")
+            self.btn_pause.setText("▶  Retomar")
+            self._log("Fila pausada pelo usuário.")
+        else:
+            self._set_worker_state("Aguardando janela", "warn")
+            self.btn_pause.setText("⏸  Pausar")
+            self._log("Fila retomada.")
+
+    def _cancel_queue(self) -> None:
+        self._cancelled = True
+        self._tick_timer.stop()
+        self._finish_queue("Idle")
+        self._log("Fila cancelada.")
+
+    def _finish_queue(self, state: str) -> None:
+        self._tick_timer.stop()
+        self._countdown_sec = 0
+        self.countdown_lbl.setText("Próxima postagem: —")
+        self._set_worker_state(state, "neutral")
+        self.btn_start.setEnabled(True)
+        self.btn_pause.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+
+    def _post_next_now(self, schedule_after: bool = False) -> None:
+        if self._posting_now:
+            return
+        nxt = self.queue.next_pending()
+        if nxt is None:
+            QMessageBox.information(self, "Sem pendentes", "Não há vídeos pendentes na fila.")
+            return
+        if not ig_poster_browser.has_playwright():
+            QMessageBox.warning(
+                self,
+                "Playwright necessário",
+                "Instale o Playwright para publicar automaticamente:\n"
+                "pip install playwright && playwright install chromium",
+            )
+            return
+
+        self._posting_now = True
+        nxt.status = "running"
+        nxt.error_log = ""
+        self._set_worker_state("Fazendo upload", "warn")
+        self._refresh_queue_list()
+        self._autosave()
+
+        driver = self._get_driver()
+        cfg = self.queue.config
+        logs: list[str] = []
+
+        def _work() -> str:
+            ig_poster_browser.publish_with_retries(
+                driver,
+                nxt,
+                cfg,
+                log_cb=logs.append,
+                cancel_cb=lambda: self._cancelled,
+            )
+            return datetime.now().isoformat(timespec="seconds")
+
+        w = ui_common.Worker(_work)
+        self._active_workers.append(w)
+
+        def _cleanup() -> None:
+            if w in self._active_workers:
+                self._active_workers.remove(w)
+            self._posting_now = False
+
+        def _done(ts: str) -> None:
+            _cleanup()
+            for msg in logs:
+                self._log(msg)
+            nxt.status = "posted"
+            nxt.posted_at = ts
+            self._log(f"✓ Publicado: {Path(nxt.video_path).name}")
+            self._refresh_queue_list()
+            self._autosave()
+            if schedule_after and not self._cancelled and not self._paused:
+                self._schedule_or_finish()
+            else:
+                self._set_worker_state("Idle", "ok")
+
+        def _fail(err: str) -> None:
+            _cleanup()
+            for msg in logs:
+                self._log(msg)
+            is_challenge = any(k in err.lower() for k in ("checkpoint", "login", "2fa", "bloqueio", "desafio", "sessão"))
+            if is_challenge and cfg.pause_on_challenge:
+                nxt.status = "paused"
+                nxt.error_log = err
+                self._paused = True
+                self._set_worker_state("Pausado", "bad")
+                self.btn_pause.setEnabled(True)
+                self.btn_pause.setText("▶  Retomar")
+                self._log(f"⚠ Pausado automaticamente: {err}")
+                QMessageBox.warning(self, "Desafio / Login no Instagram", err)
+            else:
+                nxt.status = "failed"
+                nxt.error_log = err
+                self._set_worker_state("Erro", "bad")
+                self._log(f"✗ Falha em {Path(nxt.video_path).name}: {err}")
+                if schedule_after and not cfg.pause_on_error and not self._cancelled:
+                    self._schedule_or_finish()
+            self._refresh_queue_list()
+            self._autosave()
+
+        w.signals.done.connect(_done)
+        w.signals.failed.connect(_fail)
+        self.pool.start(w)

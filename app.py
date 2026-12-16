@@ -49,6 +49,7 @@ import ai_config_ui
 import batch_ui
 import core
 import emojis
+import poster_ui
 import profile_dialog
 import projeto
 from ui_common import (
@@ -1047,9 +1048,11 @@ class Main(QMainWindow):
         self.batch_page = batch_ui.BatchCreatePage()
         self.profile_page = profile_dialog.ProfilePage()
         self.ai_config_page = ai_config_ui.AIConfigPage()
+        self.poster_page = poster_ui.PosterPage()
         self.stack.addWidget(self.batch_page)
         self.stack.addWidget(self.profile_page)
         self.stack.addWidget(self.ai_config_page)
+        self.stack.addWidget(self.poster_page)
 
         self.profile_page.profile_updated.connect(self.set_active_profile)
         self.ai_config_page.config_saved.connect(self.set_active_profile)
@@ -1058,6 +1061,7 @@ class Main(QMainWindow):
         self.batch_page.set_profile(prof)
         self.profile_page.set_profile(prof)
         self.ai_config_page.set_profile(prof)
+        self.poster_page.set_profile(prof)
         if hasattr(self, "sb_profile_lbl"):
             if prof is not None:
                 st = f" • {prof.niche_style}" if prof.niche_style else ""
@@ -1107,6 +1111,7 @@ class Main(QMainWindow):
             ("  🎬   Criar em lote", 1),
             ("  👤   Perfil da Modelo", 2),
             ("  ⚙   Config AI", 3),
+            ("  📤   Postador", 4),
         ]
         for label, idx in nav_items:
             b = QPushButton(label)

@@ -1,0 +1,340 @@
+"""Automação de navegador persistente para publicação de Instagram Reels.
+
+Suporta dois backends:
+1) Navegador Embutido QtWebEngine (dentro da aba do app, se PySide6-Addons estiver instalado).
+2) Playwright Chromium persistente (`user_data_dir` isolado por conta/perfil).
+
+Inclui:
+- Sessão persistente (cookies/localStorage salvos entre execuções)
+- Proxy opcional e bloqueio opcional de mídias pesadas fora do fluxo de upload
+- Detecção de desafio/checkpoint/bloqueio temporário (pausa automática da fila)
+- Retry automático com backoff em falhas transitórias de UI/timeout
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Callable, Protocol
+
+import poster_queue
+
+IG_URL = "https://www.instagram.com/"
+
+_CHALLENGE_URL_PARTS = ("/challenge/", "/accounts/suspended/", "/accounts/login", "/two_factor")
+_CHALLENGE_TEXT_PARTS = (
+    "suspicious login",
+    "confirm it's you",
+    "confirme que é você",
+    "atividade suspeita",
+    "try again later",
+    "tente novamente mais tarde",
+    "action blocked",
+    "ação bloqueada",
+    "we restrict certain activity",
+    "restringimos determinadas atividades",
+    "help us confirm",
+)
+
+
+class ChallengeDetected(RuntimeError):
+    """Levantado quando o Instagram exibe checkpoint, 2FA, login expirado ou bloqueio."""
+
+
+class PostDriver(Protocol):
+    def upload_reel(
+        self,
+        video_path: str,
+        caption: str,
+        first_comment: str = "",
+        status_cb: Callable[[str], None] | None = None,
+    ) -> None: ...
+
+
+def detect_challenge(url: str, body_text: str = "") -> str | None:
+    """Retorna descrição do bloqueio/desafio caso detectado na URL ou texto da página."""
+    u = (url or "").lower()
+    for part in _CHALLENGE_URL_PARTS:
+        if part in u:
+            if "login" in part or "two_factor" in part:
+                return "Sessão expirada ou login/2FA pendente no Instagram."
+            return f"Checkpoint/bloqueio detectado na URL ({part})."
+    low = (body_text or "").lower()
+    for phrase in _CHALLENGE_TEXT_PARTS:
+        if phrase in low:
+            return f"Desafio ou bloqueio temporário detectado: '{phrase}'."
+    return None
+
+
+def publish_with_retries(
+    driver: PostDriver,
+    item: poster_queue.QueueItem,
+    config: poster_queue.SchedulerConfig,
+    log_cb: Callable[[str], None] | None = None,
+    status_cb: Callable[[str], None] | None = None,
+    cancel_cb: Callable[[], bool] | None = None,
+) -> None:
+    """Executa upload_reel com até `config.max_retries` tentativas e backoff.
+    Propaga `ChallengeDetected` imediatamente sem retentar para pausar a fila com segurança.
+    """
+    vpath = Path(item.video_path)
+    if not vpath.is_file():
+        raise FileNotFoundError(f"Arquivo de vídeo não encontrado: {item.video_path}")
+
+    attempts = max(1, int(config.max_retries) + 1)
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        if cancel_cb and cancel_cb():
+            raise RuntimeError("Operação cancelada pelo usuário.")
+        try:
+            if log_cb:
+                log_cb(f"Tentativa {attempt}/{attempts} para {vpath.name}…")
+            driver.upload_reel(
+                str(vpath),
+                item.caption,
+                item.first_comment,
+                status_cb=status_cb,
+            )
+            return
+        except ChallengeDetected:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            item.retries = attempt
+            if log_cb:
+                log_cb(f"Falha na tentativa {attempt}/{attempts}: {exc}")
+            if attempt < attempts:
+                wait_s = min(15, 3 * attempt)
+                if log_cb:
+                    log_cb(f"Aguardando {wait_s}s antes de tentar novamente…")
+                time.sleep(wait_s)
+    assert last_exc is not None
+    raise last_exc
+
+
+def has_qt_webengine() -> bool:
+    try:
+        from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def has_playwright() -> bool:
+    try:
+        import playwright.sync_api  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class PlaywrightInstagramDriver:
+    """Driver persistente usando Playwright Chromium (`user_data_dir` isolado por sessão)."""
+
+    def __init__(
+        self,
+        session_dir: str | Path,
+        proxy_server: str = "",
+        block_heavy_media: bool = True,
+        headless: bool = False,
+    ) -> None:
+        self.session_dir = Path(session_dir)
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        self.proxy_server = proxy_server.strip()
+        self.block_heavy_media = block_heavy_media
+        self.headless = headless
+        self._pw = None
+        self._ctx = None
+        self._page = None
+        self._uploading = False
+
+    def ensure_open(self) -> None:
+        if self._page is not None:
+            return
+        from playwright.sync_api import sync_playwright
+
+        self._pw = sync_playwright().start()
+        kwargs: dict = {
+            "user_data_dir": str(self.session_dir),
+            "headless": self.headless,
+            "viewport": {"width": 1200, "height": 820},
+            "args": ["--disable-blink-features=AutomationControlled"],
+        }
+        if self.proxy_server:
+            kwargs["proxy"] = {"server": self.proxy_server}
+        self._ctx = self._pw.chromium.launch_persistent_context(**kwargs)
+        self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+
+        if self.block_heavy_media:
+            def _route_handler(route) -> None:
+                if not self._uploading and route.request.resource_type in ("media", "font"):
+                    route.abort()
+                else:
+                    route.continue_()
+            self._page.route("**/*", _route_handler)
+
+    def open_login(self) -> None:
+        self.ensure_open()
+        assert self._page is not None
+        self._page.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
+
+    def check_session(self) -> tuple[bool, str]:
+        self.ensure_open()
+        assert self._page is not None
+        self._page.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
+        self._page.wait_for_timeout(1800)
+        txt = self._page.inner_text("body") if self._page.locator("body").count() else ""
+        ch = detect_challenge(self._page.url, txt)
+        if ch:
+            return False, ch
+        return True, "Sessão ativa no Instagram."
+
+    def _assert_safe(self) -> None:
+        assert self._page is not None
+        txt = ""
+        try:
+            txt = self._page.inner_text("body")[:2000]
+        except Exception:
+            pass
+        ch = detect_challenge(self._page.url, txt)
+        if ch:
+            raise ChallengeDetected(ch)
+
+    def upload_reel(
+        self,
+        video_path: str,
+        caption: str,
+        first_comment: str = "",
+        status_cb: Callable[[str], None] | None = None,
+    ) -> None:
+        self.ensure_open()
+        assert self._page is not None
+        p = self._page
+        self._uploading = True
+        try:
+            if status_cb:
+                status_cb("Fazendo upload")
+            p.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
+            p.wait_for_timeout(2000)
+            self._assert_safe()
+
+            # 1) Abrir modal de criação ("Criar" / "New post")
+            create_selectors = [
+                'svg[aria-label="New post"]',
+                'svg[aria-label="Nova publicação"]',
+                '[aria-label="New post"]',
+                '[aria-label="Nova publicação"]',
+                'a:has-text("Criar")',
+                'a:has-text("Create")',
+                'span:has-text("Criar")',
+                'span:has-text("Create")',
+            ]
+            clicked = False
+            for sel in create_selectors:
+                loc = p.locator(sel).first
+                if loc.count() > 0:
+                    loc.click(timeout=5000)
+                    clicked = True
+                    break
+            if not clicked:
+                raise RuntimeError("Botão 'Criar / New post' não encontrado no Instagram.")
+
+            p.wait_for_timeout(1200)
+            # Submenu opcional "Post" / "Publicação" / "Reel"
+            for sub in ('span:has-text("Publicação")', 'span:has-text("Post")', 'span:has-text("Reel")'):
+                loc = p.locator(sub).first
+                if loc.count() > 0 and loc.is_visible():
+                    try:
+                        loc.click(timeout=2000)
+                        break
+                    except Exception:
+                        pass
+
+            # 2) Injetar vídeo no input[type="file"]
+            file_input = p.locator('input[type="file"]').first
+            file_input.wait_for(state="attached", timeout=10000)
+            file_input.set_input_files(video_path)
+            p.wait_for_timeout(3500)
+            self._assert_safe()
+
+            # 3) Avançar telas de corte / filtros ("Avançar" / "Next")
+            for _ in range(3):
+                advanced = False
+                for nxt in ('button:has-text("Avançar")', 'button:has-text("Next")', 'div[role="button"]:has-text("Avançar")', 'div[role="button"]:has-text("Next")'):
+                    loc = p.locator(nxt).first
+                    if loc.count() > 0 and loc.is_visible():
+                        loc.click(timeout=5000)
+                        p.wait_for_timeout(1800)
+                        advanced = True
+                        break
+                if not advanced:
+                    break
+
+            # 4) Preencher legenda
+            if caption.strip():
+                cap_selectors = [
+                    'div[aria-label*="Escreva uma legenda"]',
+                    'div[aria-label*="Write a caption"]',
+                    'textarea[aria-label*="legenda"]',
+                    'textarea[aria-label*="caption"]',
+                    'div[role="textbox"]',
+                ]
+                for sel in cap_selectors:
+                    loc = p.locator(sel).first
+                    if loc.count() > 0 and loc.is_visible():
+                        loc.click(timeout=4000)
+                        p.keyboard.type(caption, delay=12)
+                        break
+
+            # 5) Publicar ("Compartilhar" / "Share")
+            if status_cb:
+                status_cb("Publicando")
+            shared = False
+            for sh in ('button:has-text("Compartilhar")', 'button:has-text("Share")', 'div[role="button"]:has-text("Compartilhar")', 'div[role="button"]:has-text("Share")'):
+                loc = p.locator(sh).first
+                if loc.count() > 0 and loc.is_visible():
+                    loc.click(timeout=6000)
+                    shared = True
+                    break
+            if not shared:
+                raise RuntimeError("Botão 'Compartilhar / Share' não encontrado.")
+
+            # Aguardar confirmação (até 90s para upload + processamento do vídeo)
+            for _ in range(45):
+                p.wait_for_timeout(2000)
+                self._assert_safe()
+                body = ""
+                try:
+                    body = p.inner_text("body").lower()
+                except Exception:
+                    pass
+                if any(ok in body for ok in ("seu reel foi compartilhado", "sua publicação foi compartilhada", "your reel has been shared", "your post has been shared")):
+                    break
+
+            # 6) Comentário inicial opcional
+            if first_comment.strip():
+                p.wait_for_timeout(2000)
+                for csel in ('textarea[aria-label*="Adicione um comentário"]', 'textarea[aria-label*="Add a comment"]', 'textarea[placeholder*="comentário"]', 'textarea[placeholder*="comment"]'):
+                    loc = p.locator(csel).first
+                    if loc.count() > 0 and loc.is_visible():
+                        loc.click(timeout=4000)
+                        p.keyboard.type(first_comment, delay=12)
+                        p.keyboard.press("Enter")
+                        p.wait_for_timeout(1500)
+                        break
+        finally:
+            self._uploading = False
+
+    def close(self) -> None:
+        try:
+            if self._ctx is not None:
+                self._ctx.close()
+        except Exception:
+            pass
+        try:
+            if self._pw is not None:
+                self._pw.stop()
+        except Exception:
+            pass
+        self._ctx = None
+        self._page = None
+        self._pw = None
