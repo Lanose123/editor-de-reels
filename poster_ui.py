@@ -917,6 +917,10 @@ class PosterPage(QWidget):
             (() => {
                 for (const b of document.querySelectorAll('button,div[role="button"]')) {
                     const t = (b.innerText || '').trim();
+                    if (t === 'OK' || t === 'Ok') { b.click(); return 'next'; }
+                }
+                for (const b of document.querySelectorAll('button,div[role="button"]')) {
+                    const t = (b.innerText || '').trim();
                     if (t === 'Avançar' || t === 'Next') { b.click(); return 'next'; }
                 }
                 for (const b of document.querySelectorAll('button,div[role="button"]')) {
@@ -928,11 +932,11 @@ class PosterPage(QWidget):
             """
 
             def _after_next(res) -> None:
-                if res == "next" and tries < 4:
+                if res == "next" and tries < 8:
                     QTimer.singleShot(1800, lambda: _step_next(tries + 1))
                 elif res == "ready_share":
                     _step_caption_and_share()
-                elif tries < 4:
+                elif tries < 8:
                     QTimer.singleShot(1500, lambda: _step_next(tries + 1))
                 else:
                     _finish_err("Não foi possível avançar para a tela de legenda/compartilhar.")
