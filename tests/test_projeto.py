@@ -91,3 +91,75 @@ def test_font_scale_shrinks_rewrite_layer_and_persists(tmp_path: Path) -> None:
     projeto.salvar(proj, [core.Job(reel=str(tmp_path / "a.mp4"), text=ts_small)])
     jobs, _, _ = projeto.carregar(proj)
     assert jobs[0].text.font_scale == pytest.approx(0.65)
+
+
+def test_processar_ganchos_reelsproj_preserves_layout_and_sanitizes(tmp_path: Path) -> None:
+    import json
+
+    src = tmp_path / "projeto.reelsproj"
+    dst = tmp_path / "projeto_ganchos_v2.reelsproj"
+    payload = {
+        "formato": projeto.FORMATO,
+        "versao": 1,
+        "info": {"reels": "reels", "fotos": "fotos"},
+        "reels": [
+            {
+                "reel": "reels/r1.mp4",
+                "photo": "fotos/f1.jpg",
+                "cut": 4.154,
+                "fit": "cover",
+                "pos_y": 0.5,
+                "kenburns": False,
+                "text": {
+                    "mode": "copy",
+                    "boxes": [[0, 434, 720, 738]],
+                    "layouts": [{"cx": 360.0, "top": 434.0, "size": 54}],
+                    "font_size": 54,
+                    "color": [255, 255, 255],
+                    "rewrite": False,
+                    "phrase": "Comente o tam@nh da\nsu4 🐍 se eu curtir",
+                },
+            },
+            {
+                "reel": "reels/r2.mp4",
+                "photo": "fotos/f2.jpg",
+                "cut": 2.1,
+                "kenburns": False,
+                "text": {
+                    "boxes": [[10, 20, 300, 120]],
+                    "layouts": [{"cx": 150.0, "top": 20.0, "size": 48}],
+                    "font_size": 48,
+                    "color": [255, 255, 0],
+                    "phrase": "Original",
+                },
+            },
+        ],
+    }
+    src.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    res = projeto.processar_ganchos_reelsproj(
+        src,
+        dst_path=dst,
+        phrases_by_index={1: "Ela tem cara de quem tem nojinho...\nA resposta tá na bio 👀"},
+    )
+    assert res["total"] == 2
+    assert res["kenburns_ativados"] == 1
+    assert res["leetspeak_removidos"] == 1
+    assert not dst.with_suffix(dst.suffix + ".tmp").exists()
+
+    out = json.loads(dst.read_text(encoding="utf-8"))
+    r0, r1 = out["reels"]
+    assert r0["kenburns"] is True
+    assert r0["text"]["rewrite"] is True
+    assert r0["text"]["boxes"] == [[0, 434, 720, 738]]
+    assert r0["text"]["layouts"] == [{"cx": 360.0, "top": 434.0, "size": 54}]
+    assert r0["text"]["font_size"] == 54
+    assert r0["text"]["color"] == [255, 255, 255]
+    assert r0["reel"] == "reels/r1.mp4"
+    assert r0["photo"] == "fotos/f1.jpg"
+    assert not projeto.has_leetspeak_or_spam(r0["text"]["phrase"])
+    assert "tamanho" in r0["text"]["phrase"] and "sua" in r0["text"]["phrase"]
+
+    assert r1["kenburns"] is False
+    assert r1["text"]["rewrite"] is True
+    assert "bio 👀" in r1["text"]["phrase"]
