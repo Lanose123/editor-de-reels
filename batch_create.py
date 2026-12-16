@@ -44,6 +44,7 @@ class BatchItem:
     fixed_duration: float = 5.0
     fit: str = "cover"
     kenburns: bool = False
+    status: str = "Pronto"
     text_offset_x: float = 0.0  # legado / compatibilidade
     text_offset_y: float = 0.0
     text_blocks: list[TextBlock] = field(default_factory=list)

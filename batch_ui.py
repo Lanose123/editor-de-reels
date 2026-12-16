@@ -249,6 +249,8 @@ class BatchCreatePage(QWidget):
         self.img_list.setIconSize(QSize(96, 128))
         self.img_list.setGridSize(QSize(112, 152))
         self.img_list.setSpacing(6)
+        self.img_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.img_list.itemDoubleClicked.connect(self._assign_image_from_grid)
         self.img_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         ib = QHBoxLayout()
         b_add_i = QPushButton("+ Imagens")
@@ -469,10 +471,19 @@ class BatchCreatePage(QWidget):
         self.sl_hue = ui_common.SliderRow("Matiz", -180, 180, 0, fmt="{:.0f}°")
         self.sl_sat = ui_common.SliderRow("Saturação", 0, 200, 100, fmt="{:.0f}%")
         self.sl_lig = ui_common.SliderRow("Luminosidade", -100, 100, 0, fmt="{:+.0f}%")
+        self.sl_bri = ui_common.SliderRow("Brilho", -100, 100, 0, fmt="{:+.0f}%")
         self.sl_con = ui_common.SliderRow("Contraste", 50, 200, 100, fmt="{:.0f}%")
-        for s in (self.sl_scale, self.sl_rot, self.sl_hue, self.sl_sat, self.sl_lig, self.sl_con):
+        for s in (self.sl_scale, self.sl_rot, self.sl_hue, self.sl_sat, self.sl_lig, self.sl_bri, self.sl_con):
             s.s.valueChanged.connect(self._on_photo_edited)
             pl.addWidget(s)
+        flip_row = QHBoxLayout()
+        self.cb_flip_h = QCheckBox("Espelhar H")
+        self.cb_flip_v = QCheckBox("Espelhar V")
+        self.cb_flip_h.toggled.connect(self._on_photo_edited)
+        self.cb_flip_v.toggled.connect(self._on_photo_edited)
+        flip_row.addWidget(self.cb_flip_h)
+        flip_row.addWidget(self.cb_flip_v)
+        pl.addLayout(flip_row)
         b_rst_p = QPushButton("Resetar ajustes da foto")
         b_rst_p.clicked.connect(self._reset_photo_adj)
         pl.addWidget(b_rst_p)
@@ -694,16 +705,28 @@ class BatchCreatePage(QWidget):
         )
         self._refresh_queue()
 
+    def _assign_image_from_grid(self, item: QListWidgetItem) -> None:
+        row = self.img_list.row(item)
+        if 0 <= row < len(self.images) and 0 <= self.current_idx < len(self.items):
+            self.items[self.current_idx].image = self.images[row]
+            self._refresh_queue()
+            self.queue_list.setCurrentRow(self.current_idx)
+            self._update_preview()
+
     def _refresh_queue(self) -> None:
+        cur = self.queue_list.currentRow()
         self.queue_list.clear()
         for idx, it in enumerate(self.items, 1):
             an = Path(it.audio).name if it.audio else "sem áudio"
-            li = QListWidgetItem(f"{idx}. {it.caption[:24] or Path(it.image).name}\n{an}")
+            st = getattr(it, "status", "Pronto") or "Pronto"
+            li = QListWidgetItem(f"{idx}. {it.caption[:22] or Path(it.image).name} [{st}]\n{an}")
             ic = self._thumb_icon_cached(it.image, 34, 46)
             if ic is not None:
                 li.setIcon(ic)
             self.queue_list.addItem(li)
-        if self.items:
+        if 0 <= cur < len(self.items):
+            self.queue_list.setCurrentRow(cur)
+        elif self.items:
             self.queue_list.setCurrentRow(0)
 
     def _select_item(self, row: int) -> None:
@@ -723,9 +746,13 @@ class BatchCreatePage(QWidget):
         it = self.items[self.current_idx]
         blocks = it.ensure_blocks()
         blk = blocks[self.preview_lbl.selected_block] if 0 <= self.preview_lbl.selected_block < len(blocks) else None
-        for w in (self.txt_edit, self.dur_mode, self.dur_spin, self.kenburns_cb,
-                  self.sl_font.s, self.sl_scale.s, self.sl_rot.s,
-                  self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_con.s):
+        ctrls = (
+            self.txt_edit, self.dur_mode, self.dur_spin, self.kenburns_cb,
+            self.sl_font.s, self.sl_scale.s, self.sl_rot.s,
+            self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_bri.s, self.sl_con.s,
+            self.cb_flip_h, self.cb_flip_v,
+        )
+        for w in ctrls:
             w.blockSignals(True)
         self.txt_edit.setPlainText(blk.text if blk else "")
         self.sl_font.setValue(int(round((blk.font_scale if blk else 1.0) * 100)))
@@ -737,10 +764,11 @@ class BatchCreatePage(QWidget):
         self.sl_hue.setValue(int(round(it.photo_adj.hue)))
         self.sl_sat.setValue(int(round(it.photo_adj.saturation * 100)))
         self.sl_lig.setValue(int(round(it.photo_adj.lightness)))
+        self.sl_bri.setValue(int(round(it.photo_adj.brightness)))
         self.sl_con.setValue(int(round(it.photo_adj.contrast * 100)))
-        for w in (self.txt_edit, self.dur_mode, self.dur_spin, self.kenburns_cb,
-                  self.sl_font.s, self.sl_scale.s, self.sl_rot.s,
-                  self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_con.s):
+        self.cb_flip_h.setChecked(it.photo_adj.flip_h)
+        self.cb_flip_v.setChecked(it.photo_adj.flip_v)
+        for w in ctrls:
             w.blockSignals(False)
 
     def _on_text_edited(self) -> None:
@@ -761,7 +789,10 @@ class BatchCreatePage(QWidget):
         it.photo_adj.hue = float(self.sl_hue.s.value())
         it.photo_adj.saturation = self.sl_sat.s.value() / 100.0
         it.photo_adj.lightness = float(self.sl_lig.s.value())
+        it.photo_adj.brightness = float(self.sl_bri.s.value())
         it.photo_adj.contrast = self.sl_con.s.value() / 100.0
+        it.photo_adj.flip_h = self.cb_flip_h.isChecked()
+        it.photo_adj.flip_v = self.cb_flip_v.isChecked()
         self._update_preview()
 
     def _on_export_opts_edited(self) -> None:
@@ -983,12 +1014,17 @@ class BatchCreatePage(QWidget):
         self.prog.setValue(0)
         self.fold_lbl.setText(f"⏳ Exportando 0/{total}…")
 
+        for it in items_snapshot:
+            it.status = "Processando..."
+        self._refresh_queue()
+
         w: ui_common.Worker | None = None
 
         def run_all() -> int:
             for idx, it in enumerate(items_snapshot, 1):
                 dst = Path(out_dir) / f"reel_lote_{idx:03d}.mp4"
                 batch_create.render_batch_item(it, dst, clean=clean)
+                it.status = "Pronto"
                 if w is not None:
                     w.signals.progress.emit(float(idx))
             return total
@@ -1004,11 +1040,16 @@ class BatchCreatePage(QWidget):
         def _prog(val: float) -> None:
             done = int(val)
             self.prog.setValue(done)
+            pct = int(round((done / max(1, total)) * 100))
+            self.top_pct_lbl.setText(f"{done}/{total} ({pct}%)")
             self.fold_lbl.setText(f"⏳ Exportando {done}/{total}…")
+            self._refresh_queue()
 
         def _done(n: int) -> None:
             _cleanup()
             self.prog.setValue(n)
+            self.top_pct_lbl.setText(f"{n}/{n} (100%)")
+            self._refresh_queue()
             self.fold_lbl.setText(f"✓ {n} vídeos exportados em {out_dir}")
             QMessageBox.information(self, "Concluído", f"{n} vídeos gerados em:\n{out_dir}")
 
