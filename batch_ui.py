@@ -171,7 +171,7 @@ class BatchCreatePage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.profile: profiles.ModelProfile | None = None
-        self.audios: list[str] = batch_create.list_builtin_audios()
+        self.audios: list[str] = batch_create.list_builtin_audios() or batch_create.list_reels_audio_sources()
         self.images: list[str] = []
         self.captions: list[str] = []
         self.items: list[batch_create.BatchItem] = []
@@ -190,6 +190,19 @@ class BatchCreatePage(QWidget):
         self._play_timer = QTimer(self)
         self._play_timer.setInterval(100)
         self._play_timer.timeout.connect(self._on_player_tick)
+
+        self._media_player = None
+        self._audio_output = None
+        try:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+
+            self._audio_output = QAudioOutput(self)
+            self._audio_output.setVolume(1.0)
+            self._media_player = QMediaPlayer(self)
+            self._media_player.setAudioOutput(self._audio_output)
+        except Exception:
+            self._media_player = None
+            self._audio_output = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -829,6 +842,8 @@ class BatchCreatePage(QWidget):
             self.queue_list.setCurrentRow(0)
 
     def _select_item(self, row: int) -> None:
+        if self._playing:
+            self._stop_audio_preview()
         self.current_idx = row
         if not (0 <= row < len(self.items)):
             return
@@ -1030,18 +1045,50 @@ class BatchCreatePage(QWidget):
         if not self._preview_timer.isActive():
             self._preview_timer.start()
 
+    def _stop_audio_preview(self) -> None:
+        self._playing = False
+        self.btn_play.setText("▶")
+        self._play_timer.stop()
+        if self._media_player is not None:
+            try:
+                self._media_player.stop()
+            except Exception:
+                pass
+
     def _toggle_play(self) -> None:
-        self._playing = not self._playing
-        self.btn_play.setText("⏸" if self._playing else "▶")
         if self._playing:
-            self._play_timer.start()
-        else:
-            self._play_timer.stop()
+            self._stop_audio_preview()
+            return
+        self._playing = True
+        self.btn_play.setText("⏸")
+        self._play_elapsed = 0.0
+        self._play_timer.start()
+
+        if 0 <= self.current_idx < len(self.items):
+            it = self.items[self.current_idx]
+            resolved = batch_create.resolve_audio_source(it.audio) if it.audio else ""
+            if resolved and Path(resolved).exists() and self._media_player is not None:
+                try:
+                    from PySide6.QtCore import QUrl
+
+                    self._media_player.setSource(QUrl.fromLocalFile(resolved))
+                    self._media_player.play()
+                    self.fold_lbl.setText(f"🔊 Tocando: {Path(resolved).name}")
+                except Exception as exc:
+                    self.fold_lbl.setText(f"Aviso: falha ao tocar áudio ({exc})")
+            elif not resolved or not Path(resolved).exists():
+                self.fold_lbl.setText("Item sem áudio vinculado — clique em '📂 De Reels' ou '+ Áudios'.")
 
     def _on_player_tick(self) -> None:
         self._play_elapsed += 0.1
         if self._play_elapsed >= self._play_total:
             self._play_elapsed = 0.0
+            if self._media_player is not None:
+                try:
+                    self._media_player.setPosition(0)
+                    self._media_player.play()
+                except Exception:
+                    pass
         self._update_player_time_label()
 
     def _update_player_time_label(self) -> None:
