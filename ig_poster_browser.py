@@ -386,6 +386,11 @@ class PlaywrightInstagramDriver:
                         p.keyboard.press("Enter")
                         p.wait_for_timeout(1500)
                         break
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "closed" in msg or "target" in msg:
+                self._close_impl()
+            raise
         finally:
             self._uploading = False
 

@@ -295,6 +295,18 @@ class PosterPage(QWidget):
                 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
                 from PySide6.QtWebEngineWidgets import QWebEngineView
 
+                class _PosterWebPage(QWebEnginePage):
+                    def __init__(self, prof, parent=None) -> None:
+                        super().__init__(prof, parent)
+                        self.next_file: str | None = None
+
+                    def chooseFiles(self, mode, old_files, accepted_mime_types):
+                        if self.next_file:
+                            f = self.next_file
+                            self.next_file = None
+                            return [f]
+                        return super().chooseFiles(mode, old_files, accepted_mime_types)
+
                 self._web_profile = QWebEngineProfile("InstagramPoster", self)
                 self._web_profile.setPersistentStoragePath(str(self._session_dir() / "qt_storage"))
                 self._web_profile.setCachePath(str(self._session_dir() / "qt_cache"))
@@ -302,7 +314,7 @@ class PosterPage(QWidget):
                     QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
                 )
                 self._web_view = QWebEngineView(self)
-                page = QWebEnginePage(self._web_profile, self._web_view)
+                page = _PosterWebPage(self._web_profile, self._web_view)
                 self._web_view.setPage(page)
                 self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
                 layout.addWidget(self._web_view, 1)
@@ -334,6 +346,9 @@ class PosterPage(QWidget):
     def _open_instagram(self) -> None:
         if self._web_view is not None:
             self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
+            self._web_view.setFocus()
+            self._log("Instagram carregado no navegador embutido. Faça login na tela ao lado.")
+            return
         if not ig_poster_browser.has_playwright():
             QMessageBox.information(
                 self,
@@ -349,6 +364,41 @@ class PosterPage(QWidget):
             QMessageBox.warning(self, "Erro no navegador", str(exc))
 
     def _check_session(self) -> None:
+        if self._web_view is not None:
+            js = """
+            (() => {
+                const url = location.href || '';
+                const hasLoginForm = !!document.querySelector('input[name="username"], input[name="password"]');
+                const hasNav = !!document.querySelector('svg[aria-label="New post"], svg[aria-label="Nova publicação"], svg[aria-label="Home"], svg[aria-label="Página inicial"], [aria-label="New post"], [aria-label="Nova publicação"]');
+                const text = (document.body && document.body.innerText ? document.body.innerText.slice(0, 2000) : '');
+                return { url, hasLoginForm, hasNav, text };
+            })()
+            """
+
+            def _on_res(res) -> None:
+                if not isinstance(res, dict):
+                    self._set_session_badge("Erro", "bad")
+                    self._log("Não foi possível ler o estado da página.")
+                    return
+                url = str(res.get("url", ""))
+                txt = str(res.get("text", ""))
+                ch = ig_poster_browser.detect_challenge(url, txt)
+                if res.get("hasLoginForm"):
+                    self._set_session_badge("Login pendente", "warn")
+                    self._log("Faça login no Instagram no navegador embutido.")
+                elif ch and not res.get("hasNav"):
+                    self._set_session_badge("Desafio/Login", "bad")
+                    self._log(ch)
+                elif res.get("hasNav") or ("instagram.com" in url and "/accounts/login" not in url):
+                    self._set_session_badge("Sessão ativa", "ok")
+                    self._log("Sessão ativa verificada no navegador embutido.")
+                else:
+                    self._set_session_badge("Login pendente", "warn")
+                    self._log("Aguardando login no Instagram.")
+
+            self._web_view.page().runJavaScript(js, _on_res)
+            return
+
         if not ig_poster_browser.has_playwright():
             self._set_session_badge("Sem Playwright", "warn")
             return
@@ -627,6 +677,10 @@ class PosterPage(QWidget):
         self._refresh_queue_list()
         self._autosave()
 
+        if self._web_view is not None:
+            self._post_via_qtwebengine(nxt, schedule_after=schedule_after)
+            return
+
         driver = self._get_driver()
         cfg = self.queue.config
         logs: list[str] = []
@@ -690,3 +744,176 @@ class PosterPage(QWidget):
         w.signals.done.connect(_done)
         w.signals.failed.connect(_fail)
         self.pool.start(w)
+
+    def _post_via_qtwebengine(self, nxt: poster_queue.QueueItem, schedule_after: bool = False) -> None:
+        import json as _json
+
+        page = self._web_view.page()
+        vpath = Path(nxt.video_path)
+        if not vpath.is_file():
+            self._posting_now = False
+            nxt.status = "failed"
+            nxt.error_log = f"Arquivo não encontrado: {nxt.video_path}"
+            self._set_worker_state("Erro", "bad")
+            self._refresh_queue_list()
+            self._autosave()
+            return
+
+        self._log(f"Iniciando upload no navegador embutido: {vpath.name}")
+        page.next_file = str(vpath)
+
+        def _finish_ok() -> None:
+            self._posting_now = False
+            nxt.status = "posted"
+            nxt.posted_at = datetime.now().isoformat(timespec="seconds")
+            self._log(f"✓ Publicado: {vpath.name}")
+            self._refresh_queue_list()
+            self._autosave()
+            if schedule_after and not self._cancelled and not self._paused:
+                self._schedule_or_finish()
+            else:
+                self._set_worker_state("Idle", "ok")
+
+        def _finish_err(err: str, is_chal: bool = False) -> None:
+            self._posting_now = False
+            page.next_file = None
+            if is_chal and self.queue.config.pause_on_challenge:
+                nxt.status = "paused"
+                nxt.error_log = err
+                self._paused = True
+                self._set_worker_state("Pausado", "bad")
+                self.btn_pause.setEnabled(True)
+                self.btn_pause.setText("▶  Retomar")
+                self._log(f"⚠ Pausado automaticamente: {err}")
+                QMessageBox.warning(self, "Desafio / Login no Instagram", err)
+            else:
+                nxt.status = "failed"
+                nxt.error_log = err
+                self._set_worker_state("Erro", "bad")
+                self._log(f"✗ Falha em {vpath.name}: {err}")
+                if schedule_after and not self.queue.config.pause_on_error and not self._cancelled:
+                    self._schedule_or_finish()
+            self._refresh_queue_list()
+            self._autosave()
+
+        # Passo 1: clicar em Criar / Nova publicação
+        js_create = """
+        (() => {
+            const sels = [
+                'svg[aria-label="New post"]', 'svg[aria-label="Nova publicação"]',
+                '[aria-label="New post"]', '[aria-label="Nova publicação"]'
+            ];
+            for (const s of sels) {
+                const el = document.querySelector(s);
+                if (el) { (el.closest('a,button,div[role="button"]') || el).click(); return true; }
+            }
+            for (const el of document.querySelectorAll('a,span,div[role="button"]')) {
+                const t = (el.innerText || '').trim();
+                if (t === 'Criar' || t === 'Create') { el.click(); return true; }
+            }
+            return false;
+        })()
+        """
+
+        def _step_select_file() -> None:
+            js_file = """
+            (() => {
+                for (const el of document.querySelectorAll('button,div[role="button"],span')) {
+                    const t = (el.innerText || '').trim().toLowerCase();
+                    if (t.includes('selecionar do computador') || t.includes('select from computer')) {
+                        el.click(); return 'clicked_btn';
+                    }
+                }
+                const inp = document.querySelector('input[type="file"]');
+                if (inp) { inp.click(); return 'clicked_input'; }
+                return 'not_found';
+            })()
+            """
+            page.runJavaScript(js_file, lambda r: QTimer.singleShot(3500, lambda: _step_next(0)))
+
+        def _step_next(tries: int) -> None:
+            if self._cancelled:
+                _finish_err("Cancelado pelo usuário.")
+                return
+            js_next = """
+            (() => {
+                for (const b of document.querySelectorAll('button,div[role="button"]')) {
+                    const t = (b.innerText || '').trim();
+                    if (t === 'Avançar' || t === 'Next') { b.click(); return 'next'; }
+                }
+                for (const b of document.querySelectorAll('button,div[role="button"]')) {
+                    const t = (b.innerText || '').trim();
+                    if (t === 'Compartilhar' || t === 'Share') { return 'ready_share'; }
+                }
+                return 'none';
+            })()
+            """
+
+            def _after_next(res) -> None:
+                if res == "next" and tries < 4:
+                    QTimer.singleShot(1800, lambda: _step_next(tries + 1))
+                elif res == "ready_share":
+                    _step_caption_and_share()
+                elif tries < 4:
+                    QTimer.singleShot(1500, lambda: _step_next(tries + 1))
+                else:
+                    _finish_err("Não foi possível avançar para a tela de legenda/compartilhar.")
+
+            page.runJavaScript(js_next, _after_next)
+
+        def _step_caption_and_share() -> None:
+            self._set_worker_state("Publicando", "warn")
+            cap_json = _json.dumps(nxt.caption)
+            js_cap_share = f"""
+            (() => {{
+                const cap = {cap_json};
+                if (cap) {{
+                    const box = document.querySelector('div[aria-label*="Escreva uma legenda"], div[aria-label*="Write a caption"], div[role="textbox"]');
+                    if (box) {{
+                        box.focus();
+                        document.execCommand('insertText', false, cap);
+                    }}
+                }}
+                for (const b of document.querySelectorAll('button,div[role="button"]')) {{
+                    const t = (b.innerText || '').trim();
+                    if (t === 'Compartilhar' || t === 'Share') {{ b.click(); return true; }}
+                }}
+                return false;
+            }})()
+            """
+            page.runJavaScript(js_cap_share, lambda ok: QTimer.singleShot(4000, lambda: _wait_done(0)))
+
+        def _wait_done(polls: int) -> None:
+            if self._cancelled:
+                _finish_err("Cancelado pelo usuário.")
+                return
+            js_chk = """
+            (() => {
+                const body = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+                if (body.includes('seu reel foi compartilhado') || body.includes('sua publicação foi compartilhada') ||
+                    body.includes('your reel has been shared') || body.includes('your post has been shared')) {
+                    return 'done';
+                }
+                return body.slice(0, 1500);
+            })()
+            """
+
+            def _after_chk(res) -> None:
+                if res == "done" or polls >= 20:
+                    _finish_ok()
+                else:
+                    ch = ig_poster_browser.detect_challenge(self._web_view.url().toString(), str(res or ""))
+                    if ch:
+                        _finish_err(ch, is_chal=True)
+                    else:
+                        QTimer.singleShot(2500, lambda: _wait_done(polls + 1))
+
+            page.runJavaScript(js_chk, _after_chk)
+
+        def _after_create(ok) -> None:
+            if not ok:
+                _finish_err("Botão 'Criar / Nova publicação' não encontrado. Verifique se a sessão está logada.", is_chal=True)
+                return
+            QTimer.singleShot(1400, _step_select_file)
+
+        page.runJavaScript(js_create, _after_create)
