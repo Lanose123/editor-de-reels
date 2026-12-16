@@ -12,7 +12,7 @@
    "cut": 4.154,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -42,7 +42,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Comente o tam@nh da\nsu4 🐍 se eu curtir é\nporque eu aguento",
+    "phrase": "Ela tem cara de quem tem nojinho...\nmas o que eu faço no link:\na resposta tá na bio 👀",
     "ocr_text": "Comente o tam@nh da\nsu4 se eu curtir é\nporque eu aguento",
     "layouts": [
      {
@@ -181,7 +181,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -270,7 +270,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -306,7 +306,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Homens me respondam\nisso por favor:\n\nSeu p4l_ tem veia\nou não?",
+    "phrase": "Homens me respondam\nisso com sinceridade:\n\nVocê aguenta o meu ritmo?\nTe conto no privado 👀",
     "ocr_text": "Homens me respondam\nisso por favor:\n\nSeu p41_ tem veia\nou não?",
     "layouts": [
      {
@@ -390,7 +390,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -566,7 +566,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -650,7 +650,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -870,7 +870,7 @@
    "cut": 4.154,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -906,7 +906,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Diz pra mim\nQual você prefere?\n\n1-👌🏻\n2-🐸",
+    "phrase": "Diz pra mim\nQual você prefere?\n\n1 - De manhã cedo\n2 - De madrugada na bio 👇",
     "ocr_text": "Diz pra mim\nQual você prefere?",
     "layouts": [
      {
@@ -1113,7 +1113,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -1530,7 +1530,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -1566,7 +1566,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Trnz sem cmsinh@ é\num erro, mas pensa em um\nerro gstz\n\nEai, vamo errar quando?🙈",
+    "phrase": "Tem segredo que no off\nfica muito mais intenso...\n\nE aí, vem descobrir? 🙈",
     "ocr_text": "Trnz sem cmsinh@ é\num erro, mas pensa em um\nerro gstz\n\nEai, vamo errar quando?",
     "layouts": [
      {
@@ -1680,7 +1680,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "👨🏽: \"to quase gzd vida\nvai querer aonde?\"",
+    "phrase": "Ele perguntou se eu era quietinha...\nmal sabe o que tá na bio 👀",
     "ocr_text": "🐻 • \"to quase gzd vida\nvai querer aonde?\"",
     "layouts": [
      {
@@ -1819,7 +1819,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -1982,7 +1982,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -2068,7 +2068,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -2098,7 +2098,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Não aguento mais\nrapar a 🐸, ninguém me\nquer mesmo😭",
+    "phrase": "Passou das 12h e eu\nainda tô aqui sozinha...\nninguém me aguenta mesmo 😭",
     "ocr_text": "Não aguento mais\n, ninguém me\nrapar a\nquer mesmo",
     "layouts": [
      {
@@ -2152,7 +2152,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -2267,7 +2267,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -2346,7 +2346,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -2461,7 +2461,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -2619,7 +2619,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -2655,7 +2655,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Só pode escolher 1\n1-GO na 🐸\n2-GO na 👌🏻\n3-GO na 👄\n\nAonde va1 ser???",
+    "phrase": "Só pode escolher 1\n1 - Carinho devagar\n2 - Sem freio nenhum\n3 - Os dois no privado 👀\n\nQual vai ser?",
     "ocr_text": "Só pode escolher 1\n1-G@ na\n2-GO na\n3-GO na\n\nAonde val ser???",
     "layouts": [
      {
@@ -2744,7 +2744,7 @@
    "cut": 5.467,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3023,7 +3023,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3103,7 +3103,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3218,7 +3218,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3248,7 +3248,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Trnz no off e continuar\nsendo amigos não\natrapalha em nada não\n😊😊😊😊😊",
+    "phrase": "A gente finge que é só amizade\nmas quando fica no off\nninguém segura 😊",
     "ocr_text": "Trnz no off e continuar\nsendo amigos não\natrapalha em nada não",
     "layouts": [
      {
@@ -3302,7 +3302,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3338,7 +3338,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Curiosidade do dia\n\nSeu 🐣 é reto\nou\nÉ torto",
+    "phrase": "Curiosidade do dia\n\nVocê prefere provocação\nou\nchegar chegando? 👀",
     "ocr_text": "Curiosidade do dia\n\nSeu é reto\nÉ torto",
     "layouts": [
      {
@@ -3654,7 +3654,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3733,7 +3733,7 @@
    "cut": 4.154,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3863,7 +3863,7 @@
    "cut": 4.061,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -3893,7 +3893,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Comente o tam@nh da\nsu4 🐍 se eu curtir é\nporque eu aguento",
+    "phrase": "Parece santinha no feed...\nmas o que eu mostro no link\ntá tudo na bio 👇",
     "ocr_text": "Comente o tam@nh da\nsu4 se euteurtir é\nporque eu aguento",
     "layouts": [
      {
@@ -4105,7 +4105,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -4411,7 +4411,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -4556,7 +4556,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "quando vc ja g0z0l e\nele continua la🤭🐸",
+    "phrase": "Quando ele acha que acabou\ne eu peço mais uma vez 🤭",
     "ocr_text": "quando vcja gozOI e\nele continua Ia 🤭",
     "layouts": [
      {
@@ -4611,7 +4611,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -4690,7 +4690,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -4769,7 +4769,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -4848,7 +4848,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -4927,7 +4927,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5006,7 +5006,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5085,7 +5085,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5164,7 +5164,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5243,7 +5243,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5322,7 +5322,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5437,7 +5437,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5516,7 +5516,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5601,7 +5601,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5680,7 +5680,7 @@
    "cut": 6.104,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5795,7 +5795,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -5915,7 +5915,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6040,7 +6040,7 @@
    "cut": 5.175,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6121,7 +6121,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6205,7 +6205,7 @@
    "cut": 4.154,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6289,7 +6289,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6368,7 +6368,7 @@
    "cut": 5.152,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6458,7 +6458,7 @@
    "cut": 5.152,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6621,7 +6621,7 @@
    "cut": 8.124,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6731,7 +6731,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -6925,7 +6925,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7004,7 +7004,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7088,7 +7088,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7167,7 +7167,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7246,7 +7246,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7325,7 +7325,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7409,7 +7409,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7488,7 +7488,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7572,7 +7572,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7651,7 +7651,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7730,7 +7730,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7814,7 +7814,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7898,7 +7898,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -7982,7 +7982,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8061,7 +8061,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8219,7 +8219,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8249,7 +8249,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "Eu depois do menin0\nter feito minh4 b0c@\nde 🐸:",
+    "phrase": "Eu depois de passar\na noite inteira\nsem dormir direito:",
     "ocr_text": "Eu depois do meninO\nter feito minh4 bOc@",
     "layouts": [
      {
@@ -8298,7 +8298,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8413,7 +8413,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8492,7 +8492,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8571,7 +8571,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8650,7 +8650,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8808,7 +8808,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8892,7 +8892,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -8922,7 +8922,7 @@
     "style": "outline",
     "rewrite": true,
     "font_scale": 1.0,
-    "phrase": "🗣️:\"tá fortinha em, ta\nTom4ndo o que?\"",
+    "phrase": "🗣️: \"tá fortinha hein, tá\ntomando o quê?\"",
     "ocr_text": ": \"tá fortinha em, ta\nrom4ndo o que?\"",
     "layouts": [
      {
@@ -8971,7 +8971,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -9056,7 +9056,7 @@
    "cut": 4.13,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [
@@ -9140,7 +9140,7 @@
    "cut": 4.0,
    "fit": "cover",
    "pos_y": 0.5,
-   "kenburns": false,
+   "kenburns": true,
    "text": {
     "mode": "copy",
     "key_color": [

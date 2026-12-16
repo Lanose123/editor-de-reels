@@ -39,6 +39,9 @@ _LEET_WORD_MAP = {
     "trnz": "transa",
     "gzd": "gostosa",
     "gstz": "gostosa",
+    "menin0": "menino",
+    "minh4": "minha",
+    "tom4ndo": "tomando",
 }
 _LEET_INLINE_RE = re.compile(r"\b[a-zA-ZçÇãõáéíóúâêô]+[0-9@_][a-zA-Z0-9@_çÇãõáéíóúâêô]*\b")
 
