@@ -54,6 +54,7 @@ class PosterPage(QWidget):
         self._paused: bool = False
         self._cancelled: bool = False
         self._posting_now: bool = False
+        self._auto_started: bool = False
         self._current_item_idx: int = -1
 
         self._tick_timer = QTimer(self)
@@ -329,6 +330,7 @@ class PosterPage(QWidget):
                 self._web_view = QWebEngineView(self)
                 page = _PosterWebPage(self._web_profile, self._web_view)
                 self._web_view.setPage(page)
+                self._web_view.loadFinished.connect(self._on_web_load_finished)
                 self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
                 layout.addWidget(self._web_view, 1)
                 self._log("Navegador embutido QtWebEngine inicializado com sessão persistente.")
@@ -415,6 +417,15 @@ class PosterPage(QWidget):
                 elif res.get("hasNav") or ("instagram.com" in url and "/accounts/login" not in url):
                     self._set_session_badge("Sessão ativa", "ok")
                     self._log("Sessão ativa verificada no navegador embutido.")
+                    if (
+                        not self._auto_started
+                        and self.btn_start.isEnabled()
+                        and self.queue.next_pending() is not None
+                        and not self._posting_now
+                    ):
+                        self._auto_started = True
+                        self._log("Ligando fila automaticamente de acordo com o último vídeo postado...")
+                        self._start_queue()
                 else:
                     self._set_session_badge("Login pendente", "warn")
                     self._log("Aguardando login no Instagram.")
@@ -441,8 +452,13 @@ class PosterPage(QWidget):
 
     # ---------- Perfil e Fila ----------
 
+    def _on_web_load_finished(self, ok: bool) -> None:
+        if ok and not self._auto_started:
+            QTimer.singleShot(1800, self._check_session)
+
     def set_profile(self, prof: profiles.ModelProfile | None) -> None:
         self.profile = prof
+        self._auto_started = False
         if prof is not None:
             self.session_lbl.setText(f"Sessão: {prof.name}")
             self.queue_file = prof.folder / "poster_queue.json"
