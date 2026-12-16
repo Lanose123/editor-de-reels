@@ -1,0 +1,1426 @@
+{
+ "formato": "editor-de-reels/projeto",
+ "versao": 1,
+ "info": {
+  "reels": "D:\\editordereels\\v2\\editor-de-reels\\reels-a-serem-usados",
+  "fotos": "D:\\editordereels\\v2\\editor-de-reels\\fotos-a-serem-usadas"
+ },
+ "reels": [
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaA5Go9Nzg9.mp4",
+   "photo": "../fotos-a-serem-usadas/Image_fusion_prompt_configuration_82dcd567.jpg",
+   "cut": 4.154,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      0,
+      434,
+      720,
+      738
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Ela tem cara de quem tem nojinho...\nmas o que eu faço no link:\na resposta tá na bio 👀",
+    "ocr_text": "Comente o tam@nh da\nsu4 se eu curtir é\nporque eu aguento",
+    "layouts": [
+     {
+      "cx": 360.5,
+      "top": 570,
+      "cap": 31.0,
+      "pitch": 55.0,
+      "lines": 3,
+      "tops": [
+       570,
+       622,
+       680
+      ],
+      "line_x": [
+       [
+        121,
+        600
+       ],
+       [
+        151,
+        570
+       ],
+       [
+        159,
+        563
+       ]
+      ],
+      "width": 479.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       253
+      ],
+      "size": 44,
+      "box": [
+       0,
+       434,
+       720,
+       738
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "adicionado emoji 🐍 que faltou no OCR"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaD25n2BSe1.mp4",
+   "photo": "../fotos-a-serem-usadas/unnamed (1).jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      0,
+      150,
+      720,
+      289
+     ],
+     [
+      47,
+      896,
+      674,
+      1027
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Homens me respondam\nisso com sinceridade:\n\nVocê aguenta o meu ritmo?\nTe conto no privado 👀",
+    "ocr_text": "Homens me respondam\nisso por favor:\n\nSeu p41_ tem veia\nou não?",
+    "layouts": [
+     {
+      "cx": 359.5,
+      "top": 167,
+      "cap": 38.0,
+      "pitch": 63.0,
+      "lines": 2,
+      "tops": [
+       167,
+       230
+      ],
+      "line_x": [
+       [
+        68,
+        651
+       ],
+       [
+        183,
+        524
+       ]
+      ],
+      "width": 583.0,
+      "outline": true,
+      "color": [
+       250,
+       251,
+       254
+      ],
+      "size": 52,
+      "box": [
+       0,
+       150,
+       720,
+       289
+      ]
+     },
+     {
+      "cx": 360.5,
+      "top": 914,
+      "cap": 37.0,
+      "pitch": 68.0,
+      "lines": 2,
+      "tops": [
+       914,
+       982
+      ],
+      "line_x": [
+       [
+        144,
+        577
+       ],
+       [
+        265,
+        456
+       ]
+      ],
+      "width": 433.0,
+      "outline": true,
+      "color": [
+       252,
+       251,
+       251
+      ],
+      "size": 51,
+      "box": [
+       47,
+       896,
+       674,
+       1027
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "corrigido p41_ -> p4l_"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaGfn59Bw4m.mp4",
+   "photo": "../fotos-a-serem-usadas/Trocar_pessoa_mantendo_cenario_22dcb03a.jpg",
+   "cut": 4.154,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      40,
+      762,
+      680,
+      899
+     ],
+     [
+      280,
+      935,
+      440,
+      1070
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Diz pra mim\nQual você prefere?\n\n1 - De manhã cedo\n2 - De madrugada na bio 👇",
+    "ocr_text": "Diz pra mim\nQual você prefere?",
+    "layouts": [
+     {
+      "cx": 379.0,
+      "top": 781,
+      "cap": 38.0,
+      "pitch": 54.0,
+      "lines": 2,
+      "tops": [
+       781,
+       835
+      ],
+      "line_x": [
+       [
+        218,
+        503
+       ],
+       [
+        162,
+        596
+       ]
+      ],
+      "width": 434.0,
+      "outline": true,
+      "color": [
+       253,
+       251,
+       250
+      ],
+      "size": 50,
+      "box": [
+       40,
+       762,
+       680,
+       899
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "adicionada caixa e texto \"1-👌🏻\\n2-🐸\" abaixo da frase que faltou no OCR"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaJltasslcq.mp4",
+   "photo": "../fotos-a-serem-usadas/Image_reconstruction_prompt_conf…_d0f164ad.jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      2,
+      741,
+      718,
+      914
+     ],
+     [
+      12,
+      947,
+      663,
+      1013
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Tem segredo que no off\nfica muito mais intenso...\n\nE aí, vem descobrir? 🙈",
+    "ocr_text": "Trnz sem cmsinh@ é\num erro, mas pensa em um\nerro gstz\n\nEai, vamo errar quando?",
+    "layouts": [
+     {
+      "cx": 360.0,
+      "top": 756,
+      "cap": 31.5,
+      "pitch": 52.5,
+      "lines": 3,
+      "tops": [
+       756,
+       815,
+       861
+      ],
+      "line_x": [
+       [
+        147,
+        572
+       ],
+       [
+        80,
+        640
+       ],
+       [
+        264,
+        456
+       ]
+      ],
+      "width": 560.0,
+      "outline": true,
+      "color": [
+       253,
+       251,
+       251
+      ],
+      "size": 44,
+      "box": [
+       2,
+       741,
+       718,
+       914
+      ]
+     },
+     {
+      "cx": 337.5,
+      "top": 960,
+      "cap": 31.0,
+      "pitch": 44.949999999999996,
+      "lines": 1,
+      "tops": [
+       960
+      ],
+      "line_x": [
+       [
+        81,
+        594
+       ]
+      ],
+      "width": 513.0,
+      "outline": true,
+      "color": [
+       253,
+       251,
+       252
+      ],
+      "size": 45,
+      "box": [
+       12,
+       947,
+       663,
+       1013
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "adicionado emoji 🙈 no final que faltou no OCR"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DajUMPctj7t.mp4",
+   "photo": "../fotos-a-serem-usadas/Trocar_pessoa_mantendo_cenario_22dcb03a.jpg",
+   "cut": 1.9,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": false,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      60,
+      701,
+      682,
+      829
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Ele perguntou se eu era quietinha...\nmal sabe o que tá na bio 👀",
+    "ocr_text": "🐻 • \"to quase gzd vida\nvai querer aonde?\"",
+    "layouts": [
+     {
+      "cx": 371.0,
+      "top": 719,
+      "cap": 35.0,
+      "pitch": 55.0,
+      "lines": 2,
+      "tops": [
+       719,
+       774
+      ],
+      "line_x": [
+       [
+        209,
+        598
+       ],
+       [
+        144,
+        571
+       ]
+      ],
+      "width": 454.0,
+      "outline": true,
+      "color": [
+       251,
+       250,
+       253
+      ],
+      "size": 48,
+      "emoji_imgs": [
+       {
+        "e": "🐻",
+        "png": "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"
+       }
+      ],
+      "box": [
+       60,
+       701,
+       682,
+       829
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "corrigido emoji 🐻 -> 👨🏽 e \"•\" -> \":\""
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaMGXgeNcJa.mp4",
+   "photo": "../fotos-a-serem-usadas/Image_fusion_prompt_configuration_82dcd567.jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      0,
+      724,
+      720,
+      925
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Passou das 12h e eu\nainda tô aqui sozinha...\nninguém me aguenta mesmo 😭",
+    "ocr_text": "Não aguento mais\n, ninguém me\nrapar a\nquer mesmo",
+    "layouts": [
+     {
+      "cx": 359.5,
+      "top": 741,
+      "cap": 37.5,
+      "pitch": 64.0,
+      "lines": 3,
+      "tops": [
+       741,
+       809,
+       869
+      ],
+      "line_x": [
+       [
+        136,
+        583
+       ],
+       [
+        75,
+        644
+       ],
+       [
+        179,
+        486
+       ]
+      ],
+      "width": 569.0,
+      "outline": true,
+      "color": [
+       253,
+       251,
+       251
+      ],
+      "size": 66,
+      "box": [
+       0,
+       724,
+       720,
+       925
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "corrigida ordem das linhas e restaurados emojis 🐸 e 😭"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaOtaDUtkET.mp4",
+   "photo": "../fotos-a-serem-usadas/unnamed (7).jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      122,
+      809,
+      624,
+      1032
+     ],
+     [
+      131,
+      1055,
+      589,
+      1106
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Só pode escolher 1\n1 - Carinho devagar\n2 - Sem freio nenhum\n3 - Os dois no privado 👀\n\nQual vai ser?",
+    "ocr_text": "Só pode escolher 1\n1-G@ na\n2-GO na\n3-GO na\n\nAonde val ser???",
+    "layouts": [
+     {
+      "cx": 360.0,
+      "top": 824,
+      "cap": 30.0,
+      "pitch": 47.0,
+      "lines": 4,
+      "tops": [
+       824,
+       895,
+       941,
+       988
+      ],
+      "line_x": [
+       [
+        183,
+        537
+       ],
+       [
+        263,
+        406
+       ],
+       [
+        264,
+        414
+       ],
+       [
+        261,
+        410
+       ]
+      ],
+      "width": 354.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       250
+      ],
+      "size": 40,
+      "box": [
+       122,
+       809,
+       624,
+       1032
+      ]
+     },
+     {
+      "cx": 360.0,
+      "top": 1068,
+      "cap": 27.0,
+      "pitch": 39.15,
+      "lines": 1,
+      "tops": [
+       1068
+      ],
+      "line_x": [
+       [
+        194,
+        526
+       ]
+      ],
+      "width": 332.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       249
+      ],
+      "size": 43,
+      "box": [
+       131,
+       1055,
+       589,
+       1106
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "corrigido 1-GO na, restaurados emojis 🐸 👌🏻 👄 e corrigido va1"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaRX-T1MtMu.mp4",
+   "photo": "../fotos-a-serem-usadas/unnamed (2).jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      85,
+      812,
+      636,
+      1015
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "A gente finge que é só amizade\nmas quando fica no off\nninguém segura 😊",
+    "ocr_text": "Trnz no off e continuar\nsendo amigos não\natrapalha em nada não",
+    "layouts": [
+     {
+      "cx": 360.5,
+      "top": 824,
+      "cap": 28.0,
+      "pitch": 44.5,
+      "lines": 3,
+      "tops": [
+       824,
+       872,
+       913
+      ],
+      "line_x": [
+       [
+        149,
+        571
+       ],
+       [
+        193,
+        527
+       ],
+       [
+        148,
+        573
+       ]
+      ],
+      "width": 425.0,
+      "outline": true,
+      "color": [
+       252,
+       251,
+       252
+      ],
+      "size": 39,
+      "box": [
+       85,
+       812,
+       636,
+       1015
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "adicionada linha de 5 emojis 😊 que estava fora da caixa"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaS2QoItiKo.mp4",
+   "photo": "../fotos-a-serem-usadas/unnamed (7).jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      87,
+      695,
+      632,
+      755
+     ],
+     [
+      110,
+      817,
+      601,
+      1008
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Curiosidade do dia\n\nVocê prefere provocação\nou\nchegar chegando? 👀",
+    "ocr_text": "Curiosidade do dia\n\nSeu é reto\nÉ torto",
+    "layouts": [
+     {
+      "cx": 359.5,
+      "top": 709,
+      "cap": 32.0,
+      "pitch": 46.4,
+      "lines": 1,
+      "tops": [
+       709
+      ],
+      "line_x": [
+       [
+        166,
+        553
+       ]
+      ],
+      "width": 387.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       249
+      ],
+      "size": 44,
+      "box": [
+       87,
+       695,
+       632,
+       755
+      ]
+     },
+     {
+      "cx": 360.0,
+      "top": 835,
+      "cap": 34.0,
+      "pitch": 121.0,
+      "lines": 2,
+      "tops": [
+       835,
+       956
+      ],
+      "line_x": [
+       [
+        203,
+        517
+       ],
+       [
+        275,
+        445
+       ]
+      ],
+      "width": 314.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       250
+      ],
+      "size": 65,
+      "box": [
+       110,
+       817,
+       601,
+       1008
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "restaurado emoji 🐣 e linha ou faltantes"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaZNZFcMeIT.mp4",
+   "photo": "../fotos-a-serem-usadas/unnamed (7).jpg",
+   "cut": 1.6,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": false,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      82,
+      780,
+      638,
+      886
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Quando ele acha que acabou\ne eu peço mais uma vez 🤭",
+    "ocr_text": "quando vcja gozOI e\nele continua Ia 🤭",
+    "layouts": [
+     {
+      "cx": 360.0,
+      "top": 796,
+      "cap": 29.0,
+      "pitch": 45.0,
+      "lines": 2,
+      "tops": [
+       796,
+       841
+      ],
+      "line_x": [
+       [
+        166,
+        554
+       ],
+       [
+        180,
+        459
+       ]
+      ],
+      "width": 388.0,
+      "outline": true,
+      "color": [
+       252,
+       251,
+       252
+      ],
+      "size": 41,
+      "emoji_imgs": [
+       {
+        "e": "🤭",
+        "png": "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"
+       }
+      ],
+      "box": [
+       82,
+       780,
+       638,
+       886
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "corrigido vcja gozOI para vc ja g0z0l, Ia para la e adicionado emoji 🐸"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DdFBigstQ1o.mp4",
+   "photo": "../fotos-a-serem-usadas/Image_fusion_prompt_configuration_82dcd567.jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      0,
+      212,
+      720,
+      411
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Eu depois de passar\na noite inteira\nsem dormir direito:",
+    "ocr_text": "Eu depois do meninO\nter feito minh4 bOc@",
+    "layouts": [
+     {
+      "cx": 360.0,
+      "top": 233,
+      "cap": 38.5,
+      "pitch": 60.0,
+      "lines": 2,
+      "tops": [
+       233,
+       293
+      ],
+      "line_x": [
+       [
+        80,
+        640
+       ],
+       [
+        83,
+        637
+       ]
+      ],
+      "width": 560.0,
+      "outline": true,
+      "color": [
+       250,
+       249,
+       250
+      ],
+      "size": 55,
+      "box": [
+       0,
+       212,
+       720,
+       411
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "adicionada terceira linha 'de 🐸:' e corrigido O -> 0 em menin0/b0c@"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DdU6tHhtS7S.mp4",
+   "photo": "../fotos-a-serem-usadas/Image_reconstruction_prompt_conf…_d0f164ad.jpg",
+   "cut": 4.0,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      64,
+      841,
+      719,
+      984
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "🗣️: \"tá fortinha hein, tá\ntomando o quê?\"",
+    "ocr_text": ": \"tá fortinha em, ta\nrom4ndo o que?\"",
+    "layouts": [
+     {
+      "cx": 379.0,
+      "top": 858,
+      "cap": 39.0,
+      "pitch": 62.0,
+      "lines": 2,
+      "tops": [
+       858,
+       920
+      ],
+      "line_x": [
+       [
+        180,
+        635
+       ],
+       [
+        123,
+        567
+       ]
+      ],
+      "width": 512.0,
+      "outline": true,
+      "color": [
+       250,
+       249,
+       249
+      ],
+      "size": 56,
+      "box": [
+       64,
+       841,
+       719,
+       984
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "adicionado emoji 🗣️ e corrigido OCR 'rom4ndo' -> 'Tom4ndo'"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DaakAzcRApI.mp4",
+   "photo": "../fotos-a-serem-usadas/Image_reconstruction_prompt_conf…_d0f164ad.jpg",
+   "cut": 1.933,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": false,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      38,
+      713,
+      682,
+      836
+     ],
+     [
+      290,
+      910,
+      430,
+      985
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "\"Ela tem cara de quem\ntem nojinho\"\n\nEu:",
+    "ocr_text": "\"Ela tem cara de quem\ntem nojinho\"",
+    "layouts": [
+     {
+      "cx": 372.5,
+      "top": 728,
+      "cap": 33.5,
+      "pitch": 55.0,
+      "lines": 2,
+      "tops": [
+       728,
+       783
+      ],
+      "line_x": [
+       [
+        138,
+        607
+       ],
+       [
+        217,
+        479
+       ]
+      ],
+      "width": 469.0,
+      "outline": true,
+      "color": [
+       252,
+       251,
+       250
+      ],
+      "size": 44,
+      "box": [
+       38,
+       713,
+       682,
+       836
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "adicionada caixa e texto \"Eu:\" abaixo da frase que faltou no OCR"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_DabnNSLM99Z.mp4",
+   "photo": "../fotos-a-serem-usadas/Trocar_pessoa_mantendo_cenario_22dcb03a.jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      70,
+      781,
+      650,
+      985
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Se beijo na cabeça é\nproteção, eu beijo logo\nnas duas pra deixar\nbem protegido",
+    "ocr_text": "Se beijo na cabeça é\nproteção, eu beijo logo\nnas duas pra deixar\nbem protegido",
+    "layouts": [
+     {
+      "cx": 360.0,
+      "top": 794,
+      "cap": 30.0,
+      "pitch": 50.0,
+      "lines": 4,
+      "tops": [
+       794,
+       848,
+       887,
+       937
+      ],
+      "line_x": [
+       [
+        163,
+        556
+       ],
+       [
+        136,
+        584
+       ],
+       [
+        169,
+        552
+       ],
+       [
+        216,
+        504
+       ]
+      ],
+      "width": 448.0,
+      "outline": true,
+      "color": [
+       253,
+       250,
+       251
+      ],
+      "size": 41,
+      "box": [
+       70,
+       781,
+       650,
+       985
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "ok"
+  },
+  {
+   "reel": "../reels-a-serem-usados/biancaolvr.of/biancaolvr.of_Dadngi4skhS.mp4",
+   "photo": "../fotos-a-serem-usadas/unnamed (10).jpg",
+   "cut": 4.13,
+   "fit": "cover",
+   "pos_y": 0.5,
+   "kenburns": true,
+   "text": {
+    "mode": "copy",
+    "key_color": [
+     255,
+     255,
+     255
+    ],
+    "tolerance": 60,
+    "outline": "auto",
+    "boxed": false,
+    "boxes": [
+     [
+      81,
+      194,
+      639,
+      340
+     ],
+     [
+      260,
+      905,
+      455,
+      1110,
+      1
+     ]
+    ],
+    "text": "",
+    "font_size": 54,
+    "pos_y": 0.25,
+    "color": [
+     255,
+     255,
+     255
+    ],
+    "style": "outline",
+    "rewrite": true,
+    "font_scale": 1.0,
+    "phrase": "Passou das 12h e a\nconversa toma outro\nrumo...🤣",
+    "ocr_text": "Passou das 12h e a\nconversa tomo outro\nrumo...😮‍💨",
+    "layouts": [
+     {
+      "cx": 360.0,
+      "top": 209,
+      "cap": 27.0,
+      "pitch": 48.0,
+      "lines": 3,
+      "tops": [
+       209,
+       255,
+       305
+      ],
+      "line_x": [
+       [
+        192,
+        529
+       ],
+       [
+        159,
+        561
+       ],
+       [
+        279,
+        374
+       ]
+      ],
+      "width": 402.0,
+      "outline": true,
+      "color": [
+       250,
+       251,
+       254
+      ],
+      "size": 41,
+      "emoji_imgs": [
+       {
+        "e": "😮💨",
+        "png": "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"
+       }
+      ],
+      "box": [
+       81,
+       194,
+       639,
+       340
+      ]
+     }
+    ]
+   },
+   "revisado": true,
+   "notas": "corrigido tomo -> tom@, emoji 😮‍💨 -> 🤣 e substituídas caixas de texto do print de WhatsApp por caixa de imagem"
+  }
+ ]
+}
