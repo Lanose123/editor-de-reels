@@ -513,30 +513,38 @@ def render_batch_item(
             raise RuntimeError("Falha ao gravar frame temporário para exportação.")
 
         raw_mp4 = tmp_dir / "raw.mp4"
-        if item.kenburns:
-            cmd = [core.FFMPEG, "-y", "-v", "error", "-i", str(still_png)]
-        else:
-            cmd = [core.FFMPEG, "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-i", str(still_png)]
-        if has_audio:
-            cmd += ["-i", resolved_audio]
-        cmd += ["-map", "0:v:0"]
-        if has_audio:
-            cmd += ["-map", "1:a:0?"]
-        if item.kenburns:
-            total_f = max(1, int(round(dur * fps)))
-            cmd += [
-                "-vf",
-                f"zoompan=z='min(zoom+0.0008,1.08)':d={total_f}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps}",
-            ]
-        cmd += ["-t", f"{dur:.3f}"]
-        cmd += core.encode_args(clean=clean)
-        if has_audio:
-            cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
-        cmd.append(str(raw_mp4))
+        def _build_cmd(enc_opts: list[str]) -> list[str]:
+            if item.kenburns:
+                c_list = [core.FFMPEG, "-y", "-v", "error", "-i", str(still_png)]
+            else:
+                c_list = [core.FFMPEG, "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-i", str(still_png)]
+            if has_audio:
+                c_list += ["-i", resolved_audio]
+            c_list += ["-map", "0:v:0"]
+            if has_audio:
+                c_list += ["-map", "1:a:0?"]
+            if item.kenburns:
+                total_f = max(1, int(round(dur * fps)))
+                c_list += [
+                    "-vf",
+                    f"zoompan=z='min(zoom+0.0008,1.08)':d={total_f}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps}",
+                ]
+            c_list += ["-r", str(fps), "-t", f"{dur:.3f}"]
+            c_list += enc_opts
+            if has_audio:
+                c_list += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
+            c_list.append(str(raw_mp4))
+            return c_list
+
+        enc_opts = core.encode_args(clean=clean)
+        cmd = _build_cmd(enc_opts)
 
         if cancel_cb and cancel_cb():
             raise core.Cancelled()
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+        if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_opts):
+            cmd_sw = _build_cmd(core.sw_encode_args(clean=clean))
+            res = subprocess.run(cmd_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
         if res.returncode != 0:
             raise RuntimeError(res.stderr.strip() or f"ffmpeg retornou código {res.returncode}.")
 

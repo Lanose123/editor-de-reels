@@ -502,12 +502,13 @@ def build_anti_copy_ffmpeg_cmd(
         )
         v_cur = "[vhsl]"
 
-    # Sobreposição de marca leve na tela
+    # Sobreposição de marca leve na tela + garante CFR limpo pós-concat (evita erro no h264_qsv)
+    fps_clean = round(max(15.0, min(60.0, fps_val)), 3)
     if overlay_png is not None:
         fc_parts.append(f"[1:v]scale={int(width)}:{int(height)},format=rgba[ov]")
-        fc_parts.append(f"{v_cur}[ov]overlay=0:0:shortest=1:format=auto,setsar=1,format=yuv420p[vout]")
+        fc_parts.append(f"{v_cur}[ov]overlay=0:0:shortest=1:format=auto,fps={fps_clean:.3f},setsar=1,format=yuv420p[vout]")
     else:
-        fc_parts.append(f"{v_cur}setsar=1,format=yuv420p[vout]")
+        fc_parts.append(f"{v_cur}fps={fps_clean:.3f},setsar=1,format=yuv420p[vout]")
 
     enc = list(encode_args) if encode_args is not None else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
 
@@ -518,6 +519,7 @@ def build_anti_copy_ffmpeg_cmd(
         *inputs,
         "-filter_complex", ";".join(fc_parts),
         "-map", "[vout]",
+        "-r", f"{fps_clean:.3f}",
     ]
     if a_out is not None:
         cmd += ["-map", a_out, "-c:a", "aac", "-b:a", "192k"]
@@ -554,6 +556,7 @@ def apply_anti_copy(
     info = core.probe(src)
     ffmpeg_bin = core.FFMPEG
     enc_args = core.encode_args(clean=bool(c.clean_metadata))
+    fps_safe = core.sanitize_fps(info.fps) if hasattr(core, "sanitize_fps") else max(15.0, min(60.0, float(info.fps or 30.0)))
 
     if cancel_cb and cancel_cb():
         raise core.Cancelled()
@@ -595,40 +598,45 @@ def apply_anti_copy(
                 f"{len(plan.flip_windows)} troca(s) de espelho…"
             )
 
-        cmd = build_anti_copy_ffmpeg_cmd(
-            src,
-            tmp_out,
-            plan,
-            width=info.width,
-            height=info.height,
-            fps=info.fps,
-            overlay_png=overlay_png,
-            cfg=c,
-            ffmpeg_bin=ffmpeg_bin,
-            encode_args=enc_args,
-        )
+        def _run_enc(cur_enc_args: list[str]) -> tuple[int, str]:
+            cmd = build_anti_copy_ffmpeg_cmd(
+                src,
+                tmp_out,
+                plan,
+                width=info.width,
+                height=info.height,
+                fps=fps_safe,
+                overlay_png=overlay_png,
+                cfg=c,
+                ffmpeg_bin=ffmpeg_bin,
+                encode_args=cur_enc_args,
+            )
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                creationflags=NO_WINDOW,
+            )
+            while proc.poll() is None:
+                if cancel_cb and cancel_cb():
+                    proc.kill()
+                    proc.wait()
+                    raise core.Cancelled()
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    continue
+            return int(proc.returncode or 0), (proc.stderr.read() if proc.stderr else "")
 
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=NO_WINDOW,
-        )
-        while proc.poll() is None:
-            if cancel_cb and cancel_cb():
-                proc.kill()
-                proc.wait()
-                raise core.Cancelled()
-            try:
-                proc.wait(timeout=0.2)
-            except subprocess.TimeoutExpired:
-                continue
+        rc, stderr_txt = _run_enc(enc_args)
+        if (rc != 0 or not tmp_out.exists()) and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+            # Fallback automático de hardware (ex.: h264_qsv) para software (libx264/libopenh264/mpeg4)
+            rc, stderr_txt = _run_enc(core.sw_encode_args(clean=bool(c.clean_metadata)))
 
-        stderr_txt = proc.stderr.read() if proc.stderr else ""
-        if proc.returncode != 0 or not tmp_out.exists():
+        if rc != 0 or not tmp_out.exists():
             raise RuntimeError(stderr_txt.strip() or "Falha ao aplicar filtro Anti-Cópia no FFmpeg.")
 
         if c.clean_metadata:

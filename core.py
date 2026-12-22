@@ -1908,8 +1908,57 @@ def _encoder_opts(enc: str, crf: int = 19) -> list[str]:
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
 
 
+_SW_ENCODER_CACHE: list[str] | None = None
+_STD_FPS_VALUES = (23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0)
+
+
+def sanitize_fps(fps: float | None, default: float = 30.0) -> float:
+    """Normaliza FPS para um valor CFR limpo e suportado por encoders HW (ex.: h264_qsv)."""
+    try:
+        val = float(fps or default)
+    except Exception:
+        val = default
+    if not (val > 0.0) or val != val:
+        return default
+    val = max(15.0, min(60.0, val))
+    nearest = min(_STD_FPS_VALUES, key=lambda std: abs(val - std))
+    if abs(val - nearest) <= 0.15:
+        return nearest
+    return round(val, 2)
+
+
+def sw_video_encoder() -> list[str]:
+    """Escolhe o melhor codificador por software (CPU) disponível para fallback seguro."""
+    global _SW_ENCODER_CACHE
+    if _SW_ENCODER_CACHE is not None:
+        return list(_SW_ENCODER_CACHE)
+    for enc in ("libx264", "libopenh264", "mpeg4"):
+        opts = _encoder_opts(enc)
+        cmd = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.3", *opts, "-f", "null", "-"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW, timeout=8)
+            if r.returncode == 0:
+                _SW_ENCODER_CACHE = opts
+                return list(opts)
+        except Exception:
+            pass
+    _SW_ENCODER_CACHE = _encoder_opts("libx264")
+    return list(_SW_ENCODER_CACHE)
+
+
+def is_hw_encoder(args: list[str]) -> bool:
+    return any(enc in args for enc in _HW_ENCODERS)
+
+
 def encode_args(clean: bool = True) -> list[str]:
     args = [*video_encoder(), "-movflags", "+faststart"]
+    if clean:
+        args += ["-map_metadata", "-1", "-map_chapters", "-1"]
+    return args
+
+
+def sw_encode_args(clean: bool = True) -> list[str]:
+    args = [*sw_video_encoder(), "-movflags", "+faststart"]
     if clean:
         args += ["-map_metadata", "-1", "-map_chapters", "-1"]
     return args
@@ -2065,7 +2114,8 @@ def render(
     """Gera o Reels final: intro com foto nova + restante do vídeo original + áudio original."""
     info = job.info or probe(job.reel)
     # Foto até o fim (Reels todo parado): o vídeo inteiro vira a foto nova, sem emenda.
-    fps = max(1.0, float(info.fps or 30.0))
+    fps = sanitize_fps(info.fps or 30.0)
+    fps_s = f"{fps:.3f}"
     full = bool(info.duration) and job.cut >= info.duration - 0.15
     max_cut = max(0.01, info.duration - 0.05) if info.duration else max(0.01, job.cut)
     cut = info.duration if full else max(0.01, min(job.cut, max_cut))
@@ -2082,7 +2132,7 @@ def render(
         enc_cmd = [
             FFMPEG, "-y", "-v", "error",
             "-f", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{info.width}x{info.height}", "-r", str(fps),
+            "-s", f"{info.width}x{info.height}", "-r", fps_s,
             "-i", "-",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-pix_fmt", "yuv420p",
             str(intro_path),
@@ -2092,7 +2142,7 @@ def render(
 
         cache = ComposeCache()
         with_out: bool | None = None
-        vf = f"fps={fps},scale={info.width}:{info.height}"
+        vf = f"fps={fps_s},scale={info.width}:{info.height}"
         # Para durações ultracurtas (ex.: 0.01s = 1 frame para capa), garante leitura de pelo menos 1 frame
         read_dur = max(cut, 2.0 / fps)
         frames_gen = _ffmpeg_frames(job.reel, info.width, info.height, vf, extra_args=["-t", f"{read_dur:.4f}"])
@@ -2142,26 +2192,38 @@ def render(
         wm_layer = render_watermark(info.width, info.height, wm) if (wm and wm.enabled) else None
         trim_start = max(cut, written / fps)
         if full or (bool(info.duration) and trim_start >= info.duration - 0.05):
-            fc = "[0:v]setsar=1,format=yuv420p"
+            fc = f"[0:v]fps={fps_s},setsar=1,format=yuv420p"
         else:
             fc = (
-                f"[1:v]trim=start={trim_start:.4f},setpts=PTS-STARTPTS,fps={fps},setsar=1,format=yuv420p[b];"
-                f"[0:v]setsar=1,format=yuv420p[a];[a][b]concat=n=2:v=1"
+                f"[1:v]trim=start={trim_start:.4f},setpts=PTS-STARTPTS,fps={fps_s},setsar=1,format=yuv420p[b];"
+                f"[0:v]fps={fps_s},setsar=1,format=yuv420p[a];[a][b]concat=n=2:v=1,fps={fps_s}"
             )
         if wm_layer is not None:
             wm_path = tmp_dir / "marca.png"
             cv2.imwrite(str(wm_path), wm_layer)
             inputs += ["-loop", "1", "-i", str(wm_path)]
-            fc += "[c];[c][2:v]overlay=0:0:shortest=1:format=auto,format=yuv420p[v]"
+            fc += f"[c];[c][2:v]overlay=0:0:shortest=1:format=auto,fps={fps_s},format=yuv420p[v]"
         else:
             fc += "[v]"
 
-        final_cmd = [FFMPEG, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", "[v]"]
-        if info.has_audio:
-            final_cmd += ["-map", "1:a:0", "-c:a", "copy"]
-        final_cmd += [*encode_args(clean), str(out_p)]
+        def _build_final_cmd(enc_opts: list[str]) -> list[str]:
+            cmd = [FFMPEG, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", "[v]", "-r", fps_s]
+            if info.has_audio:
+                cmd += ["-map", "1:a:0", "-c:a", "copy"]
+            cmd += [*enc_opts, str(out_p)]
+            return cmd
 
-        res = subprocess.run(final_cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+        enc_opts = encode_args(clean)
+        res = subprocess.run(
+            _build_final_cmd(enc_opts),
+            capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW,
+        )
+        if res.returncode != 0 and is_hw_encoder(enc_opts):
+            # Fallback automático de HW (ex.: h264_qsv) para software (libx264/libopenh264/mpeg4)
+            res = subprocess.run(
+                _build_final_cmd(sw_encode_args(clean)),
+                capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW,
+            )
         if res.returncode != 0:
             raise RuntimeError(res.stderr or "Erro ao gerar vídeo final")
         if clean:

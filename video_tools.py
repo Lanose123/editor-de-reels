@@ -178,6 +178,18 @@ def split_second_scene(
         encode_args=enc_args,
     )
     res2 = subprocess.run(cmd2, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+    if res2.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+        cmd2_sw = build_extract_scene_cmd(
+            src,
+            start=cut_val,
+            end=None,
+            out_path=out_second,
+            keep_audio=keep_audio,
+            clean=clean,
+            ffmpeg_bin=core.FFMPEG,
+            encode_args=core.sw_encode_args(clean=clean),
+        )
+        res2 = subprocess.run(cmd2_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
     if res2.returncode != 0:
         raise RuntimeError(res2.stderr.strip() or f"Erro ao extrair 2ª cena de {src.name}")
     if clean:
@@ -201,6 +213,18 @@ def split_second_scene(
             encode_args=enc_args,
         )
         res1 = subprocess.run(cmd1, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+        if res1.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+            cmd1_sw = build_extract_scene_cmd(
+                src,
+                start=0.0,
+                end=cut_val,
+                out_path=out_first,
+                keep_audio=keep_audio,
+                clean=clean,
+                ffmpeg_bin=core.FFMPEG,
+                encode_args=core.sw_encode_args(clean=clean),
+            )
+            res1 = subprocess.run(cmd1_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
         if res1.returncode != 0:
             raise RuntimeError(res1.stderr.strip() or f"Erro ao extrair 1ª cena de {src.name}")
         if clean:
@@ -333,11 +357,11 @@ def build_swap_video_cmd(
 
     if overlay_png is not None:
         inputs += ["-loop", "1", "-i", str(overlay_png)]
-        fc += ";[base][2:v]overlay=0:0:shortest=1:format=auto,format=yuv420p[v]"
+        fc += f";[base][2:v]overlay=0:0:shortest=1:format=auto,fps={fps:.3f},setsar=1,format=yuv420p[v]"
     else:
-        fc += ";[base]format=yuv420p[v]"
+        fc += f";[base]fps={fps:.3f},setsar=1,format=yuv420p[v]"
 
-    cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", "[v]"]
+    cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", "[v]", "-r", f"{fps:.3f}"]
     if keep_ref_audio and ref_has_audio:
         cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k", "-t", f"{final_dur:.4f}"]
     elif not keep_ref_audio:
@@ -373,6 +397,7 @@ def render_swap_video(
     ref_info = core.probe(ref_p)
     mod_info = core.probe(mod_p)
     cut_val = float(item.cut) if item.cut > 0 else float(core.detect_cut(ref_p, info=ref_info))
+    fps_safe = core.sanitize_fps(ref_info.fps) if hasattr(core, "sanitize_fps") else float(ref_info.fps or 30.0)
 
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -391,13 +416,14 @@ def render_swap_video(
         if progress_cb:
             progress_cb(0.25)
 
+        enc_args = core.encode_args(clean=clean)
         cmd = build_swap_video_cmd(
             ref_p,
             mod_p,
             out_p,
             width=ref_info.width,
             height=ref_info.height,
-            fps=ref_info.fps,
+            fps=fps_safe,
             ref_duration=ref_info.duration,
             model_duration=mod_info.duration,
             cut=cut_val,
@@ -409,11 +435,33 @@ def render_swap_video(
             overlay_png=overlay_png,
             clean=clean,
             ffmpeg_bin=core.FFMPEG,
-            encode_args=core.encode_args(clean=clean),
+            encode_args=enc_args,
         )
         if cancel_cb and cancel_cb():
             raise core.Cancelled()
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+        if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+            cmd_sw = build_swap_video_cmd(
+                ref_p,
+                mod_p,
+                out_p,
+                width=ref_info.width,
+                height=ref_info.height,
+                fps=fps_safe,
+                ref_duration=ref_info.duration,
+                model_duration=mod_info.duration,
+                cut=cut_val,
+                replace_part=item.replace_part,
+                fit=item.fit,
+                keep_ref_audio=item.keep_ref_audio,
+                ref_has_audio=ref_info.has_audio,
+                duration_mode=item.duration_mode,
+                overlay_png=overlay_png,
+                clean=clean,
+                ffmpeg_bin=core.FFMPEG,
+                encode_args=core.sw_encode_args(clean=clean),
+            )
+            res = subprocess.run(cmd_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
         if res.returncode != 0:
             raise RuntimeError(res.stderr.strip() or f"Erro ao renderizar Trocar Vídeo ({ref_p.name})")
         if clean:
