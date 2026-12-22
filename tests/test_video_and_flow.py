@@ -199,6 +199,74 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
                 self.assertEqual(out_swap.name, "final.mp4")
                 self.assertEqual(swap_item.status, "Pronto")
 
+    def test_flow_browser_blockers_ingredients_and_retries(self) -> None:
+        import flow_browser
+
+        msg_a, k_a = flow_browser.detect_flow_blocker("https://accounts.google.com/v3/signin")
+        self.assertEqual(k_a, "auth")
+        self.assertTrue(bool(msg_a))
+
+        msg_c, k_c = flow_browser.detect_flow_blocker("https://labs.google/fx/tools/flow", "You are out of credits")
+        self.assertEqual(k_c, "credits")
+        self.assertTrue(bool(msg_c))
+
+        msg_p, k_p = flow_browser.detect_flow_blocker("https://labs.google/fx/tools/flow", "This prompt violates our policies")
+        self.assertEqual(k_p, "policy")
+        self.assertTrue(bool(msg_p))
+
+        msg_ok, k_ok = flow_browser.detect_flow_blocker("https://labs.google/fx/tools/flow", "Project ready")
+        self.assertIsNone(msg_ok)
+        self.assertEqual(k_ok, "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sheet = base / "folha.png"
+            p34 = base / "3x4.jpg"
+            ref = base / "ref1.jpg"
+            for f in (sheet, p34, ref):
+                f.write_bytes(b"IMG")
+
+            ings = flow_browser.collect_ingredients(str(sheet), str(p34), str(ref))
+            self.assertEqual(ings, [str(sheet), str(p34), str(ref)])
+
+            with self.assertRaises(ValueError):
+                flow_browser.collect_ingredients("", "", str(ref))
+
+            class _FakeFlowDriver:
+                def __init__(self, fail_times=0, exc_cls=None):
+                    self.fail_times = fail_times
+                    self.exc_cls = exc_cls
+                    self.calls = 0
+
+                def generate_item(self, ingredients, prompt, out_dir, **kwargs):
+                    self.calls += 1
+                    if self.exc_cls is not None:
+                        raise self.exc_cls("blocked")
+                    if self.fail_times > 0:
+                        self.fail_times -= 1
+                        raise RuntimeError("Timeout transitório")
+                    return [str(Path(out_dir) / "gerado.png")]
+
+            cfg = flow_queue.FlowConfig(max_retries=2)
+            item = flow_queue.FlowJobItem(ref_image=str(ref), prompt="Teste")
+
+            # Retry transitório recupera na 2ª tentativa
+            with mock.patch("time.sleep"):
+                drv_ok = _FakeFlowDriver(fail_times=1)
+                outs = flow_browser.generate_with_retries(
+                    drv_ok, item, cfg, sheet_photo=str(sheet), portrait_3x4=str(p34), out_dir=base / "out"
+                )
+                self.assertEqual(drv_ok.calls, 2)
+                self.assertEqual(len(outs), 1)
+
+                # Blocker de conta/créditos não faz retry
+                drv_blk = _FakeFlowDriver(exc_cls=flow_browser.FlowBlockerDetected)
+                with self.assertRaises(flow_browser.FlowBlockerDetected):
+                    flow_browser.generate_with_retries(
+                        drv_blk, item, cfg, sheet_photo=str(sheet), portrait_3x4=str(p34), out_dir=base / "out"
+                    )
+                self.assertEqual(drv_blk.calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
