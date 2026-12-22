@@ -59,6 +59,8 @@ class ModelProfile:
     audios: list[str] = field(default_factory=list)
     ai_config: AIConfig = field(default_factory=AIConfig)
     default_text_style: dict = field(default_factory=dict)
+    sheet_photo: str = ""
+    portrait_3x4: str = ""
 
     @property
     def folder(self) -> Path:
@@ -70,6 +72,9 @@ class ModelProfile:
     def get_account_session_dir(self, account_id: str, base_dir: Path = PERFIS_DIR) -> Path:
         safe_id = _slugify(account_id) or "principal"
         return self.get_ig_accounts_dir(base_dir=base_dir) / safe_id
+
+    def get_flow_session_dir(self, base_dir: Path = PERFIS_DIR) -> Path:
+        return base_dir / self.id / "flow_browser"
 
 
 def list_profiles(base_dir: Path = PERFIS_DIR) -> list[ModelProfile]:
@@ -115,14 +120,48 @@ def load_profile(profile_id: str, base_dir: Path = PERFIS_DIR) -> ModelProfile:
         audios=list(data.get("audios", [])),
         ai_config=ai,
         default_text_style=dict(data.get("default_text_style", {})),
+        sheet_photo=str(data.get("sheet_photo", "")),
+        portrait_3x4=str(data.get("portrait_3x4", "")),
     )
 
 
 def save_profile(profile: ModelProfile, base_dir: Path = PERFIS_DIR) -> None:
+    import os
+
     folder = base_dir / profile.id
     folder.mkdir(parents=True, exist_ok=True)
     data = asdict(profile)
-    (folder / "perfil.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    target = folder / "perfil.json"
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def set_identity_photo(
+    profile: ModelProfile,
+    src_path: str | Path,
+    kind: str,
+    base_dir: Path = PERFIS_DIR,
+) -> str:
+    """Copia a imagem folha (`sheet`) ou 3x4 (`3x4`) para `identidade/` do perfil e salva."""
+    if kind not in ("sheet", "3x4"):
+        raise ValueError(f"Tipo de foto de identidade inválido: {kind}")
+    src = Path(src_path)
+    if not src.exists():
+        raise FileNotFoundError(f"Arquivo não encontrado: {src}")
+    dest_dir = base_dir / profile.id / "identidade"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    prefix = "folha" if kind == "sheet" else "foto_3x4"
+    dst = dest_dir / f"{prefix}{src.suffix.lower() or '.png'}"
+    if dst.resolve() != src.resolve():
+        shutil.copy2(src, dst)
+    dst_s = str(dst)
+    if kind == "sheet":
+        profile.sheet_photo = dst_s
+    else:
+        profile.portrait_3x4 = dst_s
+    save_profile(profile, base_dir=base_dir)
+    return dst_s
 
 
 def delete_profile(profile_id: str, base_dir: Path = PERFIS_DIR) -> None:
