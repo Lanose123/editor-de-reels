@@ -248,10 +248,25 @@ class PlaywrightFlowDriver:
             raise box["err"]
         return box.get("res")
 
+    def _pick_flow_page(self) -> None:
+        if self._ctx is None:
+            return
+        pages = [pg for pg in self._ctx.pages if not pg.is_closed()]
+        if not pages:
+            self._page = self._ctx.new_page()
+            return
+        for pg in reversed(pages):
+            u = (pg.url or "").lower()
+            if "flow" in u or "labs.google" in u:
+                self._page = pg
+                return
+        self._page = pages[-1]
+
     def _ensure_open_impl(self) -> None:
-        if self._page is not None:
+        if self._ctx is not None:
             try:
-                if not self._page.is_closed():
+                self._pick_flow_page()
+                if self._page is not None and not self._page.is_closed():
                     return
             except Exception:
                 pass
@@ -260,17 +275,27 @@ class PlaywrightFlowDriver:
         from playwright.sync_api import sync_playwright
 
         self._pw = sync_playwright().start()
-        self._ctx = self._pw.chromium.launch_persistent_context(
-            user_data_dir=str(self.session_dir),
-            headless=self.headless,
-            accept_downloads=True,
-            viewport={"width": 1280, "height": 860},
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        base_kwargs = {
+            "user_data_dir": str(self.session_dir),
+            "headless": self.headless,
+            "accept_downloads": True,
+            "viewport": {"width": 1280, "height": 860},
+            "args": [
+                "--disable-blink-features=AutomationControlled",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ],
+        }
+        # Prefere Google Chrome real (evita HTTP 403 no endpoint do Google Flow); fallback para Chromium do Playwright
+        try:
+            self._ctx = self._pw.chromium.launch_persistent_context(channel="chrome", **base_kwargs)
+        except Exception:
+            self._ctx = self._pw.chromium.launch_persistent_context(**base_kwargs)
+
         self._ctx.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
-        self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+        self._pick_flow_page()
 
     def _close_impl(self) -> None:
         try:
@@ -319,10 +344,57 @@ class PlaywrightFlowDriver:
             if kind == "credits":
                 return False, msg or "Sem créditos no Google Flow."
             if "flow" in (self._page.url or "").lower() or "labs.google" in (self._page.url or "").lower():
-                return True, "Sessão Google Flow ativa."
+                has_box = self._find_prompt_box() is not None
+                if has_box:
+                    return True, "Sessão Google Flow ativa (editor pronto)."
+                return True, "Sessão Google Flow ativa (abra ou crie um projeto na página)."
             return False, "Abra o Google Flow e conclua o login."
 
         return self._call(_chk)
+
+    def inspect_dom(self) -> str:
+        """Retorna um diagnóstico compacto dos elementos visíveis do Google Flow para depuração."""
+        def _diag() -> str:
+            self._ensure_open_impl()
+            assert self._page is not None
+            p = self._page
+            info = p.evaluate(
+                """() => {
+                    const vis = (el) => {
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    };
+                    const files = Array.from(document.querySelectorAll('input[type="file"]')).map(el => ({
+                        id: el.id || '', accept: el.accept || '', multiple: !!el.multiple, visible: vis(el)
+                    }));
+                    const editors = Array.from(document.querySelectorAll('[contenteditable="true"], textarea')).filter(vis).map(el => ({
+                        tag: el.tagName, id: el.id || '', role: el.getAttribute('role') || '',
+                        slate: el.getAttribute('data-slate-editor') || '',
+                        placeholder: el.getAttribute('placeholder') || el.getAttribute('aria-label') || ''
+                    }));
+                    const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(vis).slice(0, 35).map(el => {
+                        const r = el.getBoundingClientRect();
+                        return {
+                            txt: (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 40),
+                            aria: (el.getAttribute('aria-label') || '').slice(0, 40),
+                            disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
+                            xy: [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]
+                        };
+                    });
+                    return { url: location.href, files, editors, btns };
+                }"""
+            )
+            lines = [
+                f"URL: {info.get('url', '')}",
+                f"Frames: {len(p.frames)} | input[file]: {len(info.get('files', []))} -> {info.get('files', [])}",
+                f"Editores: {info.get('editors', [])}",
+                "Botões visíveis:",
+            ]
+            for b in info.get("btns", []):
+                lines.append(f"  txt={b['txt']!r} aria={b['aria']!r} dis={b['disabled']} xy={b['xy']}")
+            return "\n".join(lines)
+
+        return self._call(_diag)
 
     def generate_item(
         self,
@@ -363,113 +435,358 @@ class PlaywrightFlowDriver:
     def _find_prompt_box(self):
         assert self._page is not None
         selectors = [
+            '[data-slate-editor="true"]',
+            '#PINHOLE_TEXT_AREA_ELEMENT_ID',
+            'div[contenteditable="true"][role="textbox"]',
+            'div[contenteditable="true"]',
             'textarea[placeholder*="prompt" i]',
             'textarea[placeholder*="describe" i]',
             'textarea[placeholder*="descreva" i]',
+            'textarea[placeholder*="create" i]',
+            'textarea[placeholder*="generate" i]',
             'textarea[aria-label*="prompt" i]',
-            'div[contenteditable="true"][role="textbox"]',
             "textarea",
         ]
-        for sel in selectors:
-            loc = self._page.locator(sel).first
-            try:
-                if loc.count() > 0 and loc.is_visible():
-                    return loc
-            except Exception:
-                continue
+        for frame in self._page.frames:
+            for sel in selectors:
+                loc = frame.locator(sel).first
+                try:
+                    if loc.count() > 0 and loc.is_visible():
+                        return loc
+                except Exception:
+                    continue
         return None
 
     def _snapshot_media_srcs(self) -> set[str]:
+        """Coleta todas as URLs de <img> e <video> no documento principal e iframes."""
         assert self._page is not None
-        try:
-            srcs = self._page.evaluate(
-                """() => {
-                    const out = [];
-                    for (const el of document.querySelectorAll('img, video, video source')) {
-                        const s = el.currentSrc || el.src || '';
-                        if (s) out.push(s);
-                    }
-                    return out;
-                }"""
-            )
-            return set(srcs or [])
-        except Exception:
-            return set()
+        all_srcs: set[str] = set()
+        for frame in self._page.frames:
+            try:
+                srcs = frame.evaluate(
+                    """() => {
+                        const out = [];
+                        for (const el of document.querySelectorAll('img, video, video source')) {
+                            const s = el.currentSrc || el.src || '';
+                            if (s) out.push(s);
+                        }
+                        return out;
+                    }"""
+                )
+                for s in (srcs or []):
+                    all_srcs.add(s)
+            except Exception:
+                continue
+        return all_srcs
 
-    def _upload_ingredients(self, ingredients: list[str]) -> None:
+    def _count_attached_chips(self) -> int:
+        assert self._page is not None
+        total = 0
+        for frame in self._page.frames:
+            try:
+                cnt = frame.evaluate(
+                    """() => {
+                        let c = 0;
+                        const sels = [
+                            'button[aria-label*="Remove" i]',
+                            'button[aria-label*="Remover" i]',
+                            'button[aria-label*="Delete" i]',
+                            'button:has(i)',
+                        ];
+                        for (const b of document.querySelectorAll('button')) {
+                            const r = b.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) continue;
+                            const txt = (b.innerText || '').trim().toLowerCase();
+                            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                            if ((txt === 'close' || txt === 'cancel' || aria.includes('remove') || aria.includes('remover')) && r.width < 48) {
+                                c++;
+                            }
+                        }
+                        for (const img of document.querySelectorAll('img')) {
+                            const r = img.getBoundingClientRect();
+                            if (r.width >= 24 && r.width <= 160 && r.height >= 24 && r.height <= 160 && r.top > window.innerHeight * 0.45) {
+                                c++;
+                            }
+                        }
+                        return c;
+                    }"""
+                )
+                total += int(cnt or 0)
+            except Exception:
+                continue
+        return total
+
+    def _confirm_crop_modal_if_open(self) -> bool:
+        """Clica em 'Crop and Save' / 'Cortar e salvar' / 'Save' caso o Flow abra modal de recorte."""
+        assert self._page is not None
+        p = self._page
+        crop_sels = (
+            'button:has-text("Crop and Save")',
+            'button:has-text("Crop and save")',
+            'button:has-text("Cortar e salvar")',
+            'button:has-text("Save")',
+            'button:has-text("Salvar")',
+            'button:has-text("Confirm")',
+            'button:has-text("Confirmar")',
+        )
+        for _ in range(4):
+            p.wait_for_timeout(600)
+            for frame in p.frames:
+                for sel in crop_sels:
+                    btn = frame.locator(sel).last
+                    try:
+                        if btn.count() > 0 and btn.is_visible() and btn.is_enabled():
+                            box = btn.bounding_box()
+                            if box:
+                                p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                            else:
+                                btn.click()
+                            p.wait_for_timeout(1200)
+                            return True
+                    except Exception:
+                        continue
+        return False
+
+    def _find_all_file_inputs(self):
+        assert self._page is not None
+        found = []
+        for frame in self._page.frames:
+            locs = frame.locator('input[type="file"]')
+            try:
+                n = locs.count()
+            except Exception:
+                n = 0
+            for i in range(n):
+                found.append((frame, locs.nth(i)))
+        return found
+
+    def _upload_ingredients(
+        self,
+        ingredients: list[str],
+        status_cb: Callable[[str], None] | None = None,
+    ) -> None:
         assert self._page is not None
         p = self._page
 
-        # Limpa ingredientes anteriores se houver botão de remover chips de anexo
+        # Limpa chips de ingredientes anteriores presos perto da barra de prompt (metade inferior da tela)
         try:
             p.evaluate(
                 """() => {
-                    for (const b of document.querySelectorAll('button[aria-label*="Remove" i], button[aria-label*="Remover" i]')) {
+                    for (const b of document.querySelectorAll('button')) {
                         const r = b.getBoundingClientRect();
-                        if (r.width > 0 && r.height > 0 && r.width < 48) b.click();
+                        if (r.width <= 0 || r.height <= 0 || r.width >= 48 || r.top < window.innerHeight * 0.5) continue;
+                        const txt = (b.innerText || '').trim().toLowerCase();
+                        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                        if (txt === 'close' || aria.includes('remove') || aria.includes('remover')) {
+                            b.click();
+                        }
                     }
                 }"""
             )
-            p.wait_for_timeout(400)
+            p.wait_for_timeout(500)
         except Exception:
             pass
 
-        # Tenta input[type=file] existente com suporte a múltiplos arquivos ou envio sequencial
-        file_input = p.locator('input[type="file"]').first
-        if file_input.count() > 0:
-            is_multi = False
-            try:
-                is_multi = bool(file_input.get_attribute("multiple") is not None)
-            except Exception:
-                pass
-            if is_multi:
-                file_input.set_input_files(ingredients)
-                p.wait_for_timeout(1200)
-                return
-            for ing in ingredients:
-                file_input.set_input_files(ing)
-                p.wait_for_timeout(random.randint(700, 1200))
-            return
+        before_chips = self._count_attached_chips()
+        before_imgs = self._snapshot_media_srcs()
 
-        # Se não há input[type=file] montado no DOM, aciona botão de adicionar ingrediente/upload
-        add_selectors = [
-            'button:has-text("Add")',
-            'button:has-text("Adicionar")',
-            'button:has-text("Ingredients")',
-            'button:has-text("Ingredientes")',
-            'button[aria-label*="Add" i]',
-            'button[aria-label*="Upload" i]',
-            'button[aria-label*="Adicionar" i]',
-            'button[aria-label*="image" i]',
-        ]
-        for ing in ingredients:
-            uploaded = False
-            for sel in add_selectors:
-                btn = p.locator(sel).first
+        # 1) Tenta input[type="file"] já montado no DOM (comum no Google Flow atual)
+        file_inputs = self._find_all_file_inputs()
+        uploaded_count = 0
+
+        if file_inputs:
+            # Prefere input que aceita imagem
+            chosen = file_inputs[0][1]
+            for _fr, loc in file_inputs:
                 try:
-                    if btn.count() > 0 and btn.is_visible():
-                        with p.expect_file_chooser(timeout=4000) as fc_info:
-                            btn.click()
-                        fc_info.value.set_files(ing)
-                        uploaded = True
-                        p.wait_for_timeout(random.randint(800, 1300))
+                    acc = (loc.get_attribute("accept") or "").lower()
+                    if "image" in acc or not acc:
+                        chosen = loc
                         break
                 except Exception:
-                    fi = p.locator('input[type="file"]').first
-                    if fi.count() > 0:
-                        fi.set_input_files(ing)
-                        uploaded = True
-                        p.wait_for_timeout(random.randint(800, 1300))
+                    pass
+
+            for idx, ing in enumerate(ingredients, 1):
+                if status_cb:
+                    status_cb(f"Anexando ingrediente {idx}/{len(ingredients)}: {Path(ing).name}")
+                try:
+                    chosen.set_input_files(ing)
+                    p.wait_for_timeout(1200)
+                    self._confirm_crop_modal_if_open()
+                    p.wait_for_timeout(random.randint(600, 1000))
+                    uploaded_count += 1
+                except Exception:
+                    break
+
+        # 2) Se não havia input[type="file"] (ou falhou), clica no botão '+' / 'add_2' / 'Upload'
+        if uploaded_count < len(ingredients):
+            add_selectors = (
+                'button:has-text("add_2")',
+                'button:has(i:text-is("add_2"))',
+                'button:has(span:text-is("add_2"))',
+                'button:has(i:text-is("add"))',
+                'button:has(span:text-is("add"))',
+                'button:has(i:text-is("add_photo_alternate"))',
+                'button:has(i:text-is("upload"))',
+                'button[aria-label*="Add" i]',
+                'button[aria-label*="Upload" i]',
+                'button[aria-label*="Adicionar" i]',
+                'button[aria-label*="Fazer upload" i]',
+                'button:has-text("Upload")',
+                'button:has-text("Fazer upload")',
+                'button:has-text("Add")',
+                'button:has-text("Adicionar")',
+            )
+            for idx in range(uploaded_count, len(ingredients)):
+                ing = ingredients[idx]
+                if status_cb:
+                    status_cb(f"Anexando ingrediente {idx + 1}/{len(ingredients)}: {Path(ing).name}")
+                ok_one = False
+                for frame in p.frames:
+                    if ok_one:
                         break
-            if not uploaded:
-                raise RuntimeError(
-                    f"Não foi possível anexar o ingrediente {Path(ing).name} no Google Flow. "
-                    "Verifique se um projeto está aberto no navegador."
+                    for sel in add_selectors:
+                        btn = frame.locator(sel).last
+                        try:
+                            if btn.count() == 0 or not btn.is_visible():
+                                continue
+                            box = btn.bounding_box()
+                            try:
+                                with p.expect_file_chooser(timeout=3000) as fc_info:
+                                    if box:
+                                        p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                                    else:
+                                        btn.click()
+                                fc_info.value.set_files(ing)
+                                ok_one = True
+                            except Exception:
+                                # Clicar '+' pode abrir um menu com botão 'Upload' / 'Fazer upload'
+                                p.wait_for_timeout(500)
+                                sub_fi = self._find_all_file_inputs()
+                                if sub_fi:
+                                    sub_fi[-1][1].set_input_files(ing)
+                                    ok_one = True
+                                else:
+                                    for up_sel in (
+                                        'button:has-text("Upload")',
+                                        'button:has-text("Fazer upload")',
+                                        '[role="menuitem"]:has-text("Upload")',
+                                        '[role="menuitem"]:has-text("Fazer upload")',
+                                    ):
+                                        up_btn = frame.locator(up_sel).first
+                                        if up_btn.count() > 0 and up_btn.is_visible():
+                                            with p.expect_file_chooser(timeout=4000) as fc2:
+                                                up_btn.click()
+                                            fc2.value.set_files(ing)
+                                            ok_one = True
+                                            break
+                            if ok_one:
+                                p.wait_for_timeout(1200)
+                                self._confirm_crop_modal_if_open()
+                                p.wait_for_timeout(random.randint(600, 1000))
+                                uploaded_count += 1
+                                break
+                        except Exception:
+                            continue
+
+        after_chips = self._count_attached_chips()
+        after_imgs = self._snapshot_media_srcs()
+        if uploaded_count == 0 or (after_chips <= before_chips and len(after_imgs) <= len(before_imgs)):
+            raise RuntimeError(
+                "Upload das imagens não foi confirmado no Google Flow (nenhum anexo novo apareceu no composer). "
+                "Abra um projeto no Flow e clique em '🔎 Diagnóstico DOM' para verificar os botões."
+            )
+
+    def _find_create_button_box(self) -> dict | None:
+        """Localiza o botão real de Criar/Gerar (`arrow_forward` / ícone de envio) e devolve sua bounding box."""
+        assert self._page is not None
+        p = self._page
+        selectors = (
+            'button:has-text("arrow_forward")',
+            'button:has(i:text-is("arrow_forward"))',
+            'button:has(span:text-is("arrow_forward"))',
+            'button:has(i:text-is("east"))',
+            'button:has(i:text-is("send"))',
+            'button[aria-label*="Create" i]',
+            'button[aria-label*="Generate" i]',
+            'button[aria-label*="Gerar" i]',
+            'button[aria-label*="Criar" i]',
+            'button[aria-label*="Submit" i]',
+            'button[aria-label*="Enviar" i]',
+            'button:has-text("Generate")',
+            'button:has-text("Gerar")',
+            'button:has-text("Create")',
+            'button:has-text("Criar")',
+            'button[type="submit"]',
+        )
+        for frame in p.frames:
+            for sel in selectors:
+                locs = frame.locator(sel)
+                try:
+                    cnt = locs.count()
+                except Exception:
+                    cnt = 0
+                for i in range(cnt - 1, -1, -1):
+                    btn = locs.nth(i)
+                    try:
+                        if not btn.is_visible():
+                            continue
+                        if not btn.is_enabled():
+                            continue
+                        aria_dis = (btn.get_attribute("aria-disabled") or "").lower()
+                        if aria_dis == "true":
+                            continue
+                        box = btn.bounding_box()
+                        if box and box["width"] > 10 and box["height"] > 10:
+                            return box
+                    except Exception:
+                        continue
+        return None
+
+    def _collect_candidate_outputs(self, mode: str) -> list[tuple[object, str]]:
+        """Escaneia documento principal + iframes atrás de mídias geradas pelo Google Flow."""
+        assert self._page is not None
+        out: list[tuple[object, str]] = []
+        seen: set[str] = set()
+        for frame in self._page.frames:
+            try:
+                found = frame.evaluate(
+                    """(mode) => {
+                        const res = [];
+                        if (mode === 'video') {
+                            for (const v of document.querySelectorAll('video')) {
+                                const s = v.currentSrc || v.src || (v.querySelector('source') ? v.querySelector('source').src : '');
+                                if (s) res.push(s);
+                            }
+                            return res;
+                        }
+                        for (const img of document.querySelectorAll('img')) {
+                            const s = img.currentSrc || img.src || '';
+                            if (!s || !img.complete) continue;
+                            const r = img.getBoundingClientRect();
+                            // Ignora miniaturas pequenas da barra de anexos/composer
+                            if (r.width < 120 || r.height < 120) continue;
+                            if (img.naturalWidth < 380 || img.naturalHeight < 380) continue;
+                            const isFlowMedia = s.includes('getMediaUrlRedirect') || s.includes('storage.googleapis.com') || s.includes('googleusercontent.com') || s.startsWith('blob:');
+                            if (isFlowMedia) {
+                                res.push(s);
+                            }
+                        }
+                        return res;
+                    }""",
+                    mode,
                 )
+                for src in (found or []):
+                    if src not in seen:
+                        seen.add(src)
+                        out.append((frame, src))
+            except Exception:
+                continue
+        return out
 
     def _download_generated_media(
         self,
-        new_srcs: list[str],
+        new_items: list[tuple[object, str]],
         out_dir: Path,
         ref_stem: str,
         mode: str,
@@ -480,35 +797,12 @@ class PlaywrightFlowDriver:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         saved: list[str] = []
 
-        # 1) Tenta download nativo pelo botão Download/Baixar do Flow (máxima resolução)
-        for sel in (
-            'button[aria-label*="Download" i]',
-            'button[aria-label*="Baixar" i]',
-            'button:has-text("Download")',
-            'button:has-text("Baixar")',
-        ):
-            btn = p.locator(sel).last
+        # 1) Baixa diretamente cada nova mídia via fetch() no frame autenticado (preserva cookies/blob)
+        for idx, (frame, src) in enumerate(new_items[:4], 1):
             try:
-                if btn.count() > 0 and btn.is_visible():
-                    with p.expect_download(timeout=15000) as dl_info:
-                        btn.click()
-                    dl = dl_info.value
-                    ext = Path(dl.suggested_filename or "").suffix or (".mp4" if mode == "video" else ".png")
-                    dst = out_dir / f"flow_{ref_stem}_{ts}{ext}"
-                    tmp = dst.with_suffix(dst.suffix + ".tmp")
-                    dl.save_as(str(tmp))
-                    os.replace(tmp, dst)
-                    saved.append(str(dst))
-                    return saved
-            except Exception:
-                continue
-
-        # 2) Fallback: baixa o(s) novo(s) src autenticado(s) via fetch() -> base64 -> escrita atômica
-        for idx, src in enumerate(new_srcs[:4], 1):
-            try:
-                b64_data = p.evaluate(
+                b64_data = frame.evaluate(
                     """async (url) => {
-                        const r = await fetch(url);
+                        const r = await fetch(url, { credentials: 'include' });
                         const blob = await r.blob();
                         return await new Promise((resolve, reject) => {
                             const fr = new FileReader();
@@ -524,7 +818,7 @@ class PlaywrightFlowDriver:
                 if "," not in data_url:
                     continue
                 raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
-                if len(raw_bytes) < 2048:
+                if len(raw_bytes) < 4096:
                     continue
                 if "mp4" in mime or "video" in mime:
                     ext = ".mp4"
@@ -542,6 +836,34 @@ class PlaywrightFlowDriver:
             except Exception:
                 continue
 
+        if saved:
+            return saved
+
+        # 2) Fallback: botão nativo Download/Baixar do Flow
+        for frame in p.frames:
+            for sel in (
+                'button[aria-label*="Download" i]',
+                'button[aria-label*="Baixar" i]',
+                'button:has(i:text-is("download"))',
+                'button:has-text("Download")',
+                'button:has-text("Baixar")',
+            ):
+                btn = frame.locator(sel).last
+                try:
+                    if btn.count() > 0 and btn.is_visible():
+                        with p.expect_download(timeout=15000) as dl_info:
+                            btn.click()
+                        dl = dl_info.value
+                        ext = Path(dl.suggested_filename or "").suffix or (".mp4" if mode == "video" else ".png")
+                        dst = out_dir / f"flow_{ref_stem}_{ts}{ext}"
+                        tmp = dst.with_suffix(dst.suffix + ".tmp")
+                        dl.save_as(str(tmp))
+                        os.replace(tmp, dst)
+                        saved.append(str(dst))
+                        return saved
+                except Exception:
+                    continue
+
         return saved
 
     def _generate_item_impl(
@@ -558,16 +880,20 @@ class PlaywrightFlowDriver:
         self._ensure_open_impl()
         assert self._page is not None
         p = self._page
+        try:
+            p.bring_to_front()
+        except Exception:
+            pass
 
         if status_cb:
-            status_cb("Abrindo Google Flow")
+            status_cb("Verificando página do Google Flow…")
         if not p.url or ("flow" not in p.url.lower() and "labs.google" not in p.url.lower()):
             p.goto(self.flow_url, wait_until="domcontentloaded", timeout=45000)
             p.wait_for_timeout(2000)
 
         self._check_blockers_on_page()
 
-        # Se estiver na home do Flow sem caixa de prompt, tenta abrir/criar novo projeto
+        # Se estiver na home sem caixa de prompt, clica em New project / Novo projeto
         prompt_box = self._find_prompt_box()
         if prompt_box is None:
             for sel in ('button:has-text("New project")', 'button:has-text("Novo projeto")', 'a:has-text("New project")'):
@@ -575,7 +901,7 @@ class PlaywrightFlowDriver:
                 try:
                     if btn.count() > 0 and btn.is_visible():
                         btn.click()
-                        p.wait_for_timeout(2200)
+                        p.wait_for_timeout(2500)
                         break
                 except Exception:
                     continue
@@ -586,123 +912,99 @@ class PlaywrightFlowDriver:
                     "Caixa de prompt do Google Flow não encontrada. Abra um projeto no navegador do Flow."
                 )
 
-        # Seleciona modo (Image / Video) e proporção se disponíveis
-        mode_labels = ("Image", "Imagem") if mode == "image" else ("Video", "Vídeo")
-        for lbl in mode_labels:
-            btn = p.locator(f'button:has-text("{lbl}"), [role="tab"]:has-text("{lbl}")').first
-            try:
-                if btn.count() > 0 and btn.is_visible():
-                    btn.click()
-                    p.wait_for_timeout(400)
-                    break
-            except Exception:
-                pass
-
-        ar_btn = p.locator(f'button:has-text("{aspect_ratio}"), [role="option"]:has-text("{aspect_ratio}")').first
-        try:
-            if ar_btn.count() > 0 and ar_btn.is_visible():
-                ar_btn.click()
-                p.wait_for_timeout(300)
-        except Exception:
-            pass
-
-        before_srcs = self._snapshot_media_srcs()
-
+        # 1) Faz upload dos ingredientes (Folha + 3x4 + Referência) e confirma anexo
         if status_cb:
-            status_cb("Enviando ingredientes (Folha + 3x4 + Ref)")
-        self._upload_ingredients(ingredients)
+            status_cb(f"Enviando {len(ingredients)} ingredientes (Folha + 3x4 + Ref)…")
+        self._upload_ingredients(ingredients, status_cb=status_cb)
 
         if cancel_cb and cancel_cb():
             raise RuntimeError("Operação cancelada pelo usuário.")
 
+        # 2) Preenche prompt via Slate.js / Input.insertText (p.keyboard.insert_text) e valida leitura de volta
         if status_cb:
-            status_cb("Preenchendo prompt")
+            status_cb("Preenchendo prompt no editor do Flow…")
         prompt_box = self._find_prompt_box()
         if prompt_box is None:
             raise RuntimeError("Caixa de prompt desapareceu após anexar ingredientes.")
-        prompt_box.click()
-        p.wait_for_timeout(250)
+        box_rect = prompt_box.bounding_box()
+        if box_rect:
+            p.mouse.click(box_rect["x"] + box_rect["width"] / 2, box_rect["y"] + box_rect["height"] / 2)
+        else:
+            prompt_box.click()
+        p.wait_for_timeout(300)
+        p.keyboard.press("Control+A")
+        p.wait_for_timeout(100)
+        p.keyboard.press("Backspace")
+        p.wait_for_timeout(150)
+        clean_prompt = " ".join(ln.strip() for ln in (prompt or "").splitlines() if ln.strip())
+        p.keyboard.insert_text(clean_prompt)
+        p.wait_for_timeout(600)
+
         try:
-            prompt_box.fill("")
-            prompt_box.fill(prompt)
+            typed_val = (prompt_box.inner_text() or "").strip()
         except Exception:
-            p.keyboard.press("Control+A")
-            p.keyboard.press("Backspace")
-            p.keyboard.insert_text(prompt)
-        p.wait_for_timeout(random.randint(400, 800))
-
-        # Clica no botão Gerar/Enviar
-        if status_cb:
-            status_cb("Gerando mídia no Flow")
-        clicked_gen = False
-        for sel in (
-            'button:has-text("Generate")',
-            'button:has-text("Gerar")',
-            'button:has-text("Create")',
-            'button:has-text("Criar")',
-            'button[aria-label*="Generate" i]',
-            'button[aria-label*="Send" i]',
-            'button[type="submit"]',
-        ):
-            btn = p.locator(sel).last
             try:
-                if btn.count() > 0 and btn.is_visible() and btn.is_enabled():
-                    btn.click()
-                    clicked_gen = True
-                    break
+                typed_val = (prompt_box.input_value() or "").strip()
             except Exception:
-                continue
-        if not clicked_gen:
-            p.keyboard.press("Enter")
+                typed_val = ""
+        if len(typed_val) < min(10, len(clean_prompt)):
+            # Fallback para textarea padrão
+            try:
+                prompt_box.fill(clean_prompt)
+                p.wait_for_timeout(400)
+            except Exception:
+                pass
 
-        # Polling aguardando nova mídia de alta resolução aparecer
+        # 3) Tira snapshot de TODAS as mídias existentes DEPOIS do upload (evita baixar miniatura do anexo!)
+        before_srcs = self._snapshot_media_srcs()
+
+        # 4) Clica no botão real Criar/Gerar (`arrow_forward`) com clique real de mouse (CDP)
+        btn_box = self._find_create_button_box()
+        if btn_box is None:
+            raise RuntimeError(
+                "Botão de gerar ('arrow_forward' / Create) não encontrado ou desabilitado no Google Flow. "
+                "Verifique se o prompt/modo estão ativos ou clique em '🔎 Diagnóstico DOM'."
+            )
+        if status_cb:
+            status_cb(
+                f"Disparando geração (clique em x={int(btn_box['x'] + btn_box['width']/2)}, "
+                f"y={int(btn_box['y'] + btn_box['height']/2)})…"
+            )
+        p.mouse.click(btn_box["x"] + btn_box["width"] / 2, btn_box["y"] + btn_box["height"] / 2)
+
+        # Espera inicial para o Flow iniciar o job antes do polling
+        p.wait_for_timeout(5000)
+
+        # 5) Polling aguardando nova mídia estável por 2 ciclos consecutivos
         deadline = time.time() + self.timeout_seconds
-        new_media: list[str] = []
+        stable_candidate: list[tuple[object, str]] = []
+        prev_fresh_urls: list[str] = []
+
         while time.time() < deadline:
             if cancel_cb and cancel_cb():
                 raise RuntimeError("Operação cancelada pelo usuário.")
-            p.wait_for_timeout(2500)
             self._check_blockers_on_page()
 
-            try:
-                found = p.evaluate(
-                    """(mode) => {
-                        const out = [];
-                        if (mode === 'video') {
-                            for (const v of document.querySelectorAll('video')) {
-                                const s = v.currentSrc || v.src || (v.querySelector('source') ? v.querySelector('source').src : '');
-                                if (s) out.push(s);
-                            }
-                        } else {
-                            for (const img of document.querySelectorAll('img')) {
-                                const s = img.currentSrc || img.src || '';
-                                if (s && img.complete && img.naturalWidth >= 400 && img.naturalHeight >= 400) {
-                                    out.push(s);
-                                }
-                            }
-                        }
-                        return out;
-                    }""",
-                    mode,
-                )
-            except Exception:
-                found = []
+            cands = self._collect_candidate_outputs(mode)
+            fresh = [(fr, src) for fr, src in cands if src not in before_srcs]
+            fresh_urls = [src for _, src in fresh]
 
-            fresh = [s for s in (found or []) if s not in before_srcs]
-            if fresh:
-                new_media = fresh
-                p.wait_for_timeout(1200)
-                break
+            if fresh_urls:
+                if fresh_urls == prev_fresh_urls:
+                    stable_candidate = fresh
+                    break
+                prev_fresh_urls = fresh_urls
+            p.wait_for_timeout(3000)
 
-        if not new_media:
+        if not stable_candidate:
             raise RuntimeError(
-                f"Tempo esgotado ({self.timeout_seconds}s) aguardando o Google Flow concluir a geração."
+                f"Tempo esgotado ({self.timeout_seconds}s) aguardando nova mídia do Google Flow."
             )
 
         if status_cb:
-            status_cb("Baixando resultado")
+            status_cb(f"Baixando {len(stable_candidate)} resultado(s) gerado(s)…")
         ref_stem = Path(ingredients[-1]).stem
-        saved = self._download_generated_media(new_media, Path(out_dir), ref_stem, mode)
+        saved = self._download_generated_media(stable_candidate, Path(out_dir), ref_stem, mode)
         if not saved:
-            raise RuntimeError("Geração apareceu na tela, mas não foi possível baixar o arquivo.")
+            raise RuntimeError("Geração concluída na tela, mas não foi possível baixar o arquivo.")
         return saved

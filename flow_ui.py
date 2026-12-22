@@ -41,9 +41,11 @@ class FlowAutomationPage(QWidget):
     """Automação em lote no Google Flow (Folha + 3x4 da modelo + lote de referências)."""
 
     profile_updated = Signal(object)
+    _log_signal = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._log_signal.connect(self._log)
         self.profile: profiles.ModelProfile | None = None
         self.queue = flow_queue.FlowQueue()
         self.queue_file: Path = RAIZ / "edicoes" / "flow_queue.json"
@@ -235,12 +237,16 @@ class FlowAutomationPage(QWidget):
         rl.setSpacing(8)
 
         ses_row = QHBoxLayout()
-        b_open = QPushButton("🌐 Abrir Google Flow")
+        b_open = QPushButton("🌐 Abrir Flow")
         b_open.clicked.connect(self._open_flow_browser)
-        b_chk = QPushButton("✔ Verificar sessão")
+        b_chk = QPushButton("✔ Sessão")
         b_chk.clicked.connect(self._check_flow_session)
+        b_dom = QPushButton("🔎 DOM")
+        b_dom.setToolTip("Inspecionar botões e inputs da página atual do Google Flow no log")
+        b_dom.clicked.connect(self._inspect_flow_dom)
         ses_row.addWidget(b_open)
         ses_row.addWidget(b_chk)
+        ses_row.addWidget(b_dom)
         rl.addLayout(ses_row)
 
         rl.addWidget(QLabel("Modo de geração:"))
@@ -703,6 +709,17 @@ class FlowAutomationPage(QWidget):
             ),
         )
 
+    def _inspect_flow_dom(self) -> None:
+        if not flow_browser.has_playwright():
+            self._log("Playwright não instalado.")
+            return
+        self._log("🔎 Inspecionando DOM do Google Flow…")
+        self._run_async(
+            lambda: self._get_driver().inspect_dom(),
+            lambda dump: self._log(f"--- DIAGNÓSTICO DOM ---\n{dump}\n-----------------------"),
+            lambda err: self._log(f"Erro no diagnóstico DOM: {err}"),
+        )
+
     # ---------- Motor de Fila ----------
 
     def _validate_ready(self) -> bool:
@@ -831,6 +848,8 @@ class FlowAutomationPage(QWidget):
                     sheet_photo=sheet,
                     portrait_3x4=p34,
                     out_dir=out_dir,
+                    log_cb=self._log_signal.emit,
+                    status_cb=self._log_signal.emit,
                     cancel_cb=lambda: self._cancelled,
                 )
                 return ("ok", outs, "")
