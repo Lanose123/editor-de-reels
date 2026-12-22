@@ -52,6 +52,8 @@ import emojis
 import poster_ui
 import profile_dialog
 import projeto
+import scene_splitter_ui
+import swap_video_ui
 from ui_common import (
     ACCENT,
     APP_NAME,
@@ -1049,10 +1051,14 @@ class Main(QMainWindow):
         self.profile_page = profile_dialog.ProfilePage()
         self.ai_config_page = ai_config_ui.AIConfigPage()
         self.poster_page = poster_ui.PosterPage()
-        self.stack.addWidget(self.batch_page)
-        self.stack.addWidget(self.profile_page)
-        self.stack.addWidget(self.ai_config_page)
-        self.stack.addWidget(self.poster_page)
+        self.swap_video_page = swap_video_ui.SwapVideoPage()
+        self.scene_splitter_page = scene_splitter_ui.SceneSplitterPage()
+        self.stack.addWidget(self.batch_page)           # 1
+        self.stack.addWidget(self.profile_page)         # 2
+        self.stack.addWidget(self.ai_config_page)       # 3
+        self.stack.addWidget(self.poster_page)          # 4
+        self.stack.addWidget(self.swap_video_page)      # 5
+        self.stack.addWidget(self.scene_splitter_page)  # 6
 
         self.profile_page.profile_updated.connect(self.set_active_profile)
         self.ai_config_page.config_saved.connect(self.set_active_profile)
@@ -1062,6 +1068,8 @@ class Main(QMainWindow):
         self.profile_page.set_profile(prof)
         self.ai_config_page.set_profile(prof)
         self.poster_page.set_profile(prof)
+        self.swap_video_page.set_profile(prof)
+        self.scene_splitter_page.set_profile(prof)
         if hasattr(self, "sb_profile_lbl"):
             if prof is not None:
                 st = f" • {prof.niche_style}" if prof.niche_style else ""
@@ -1108,7 +1116,9 @@ class Main(QMainWindow):
         self._nav_group.setExclusive(True)
         nav_items = [
             ("  🖼   Trocar foto", 0),
-            ("  🎬   Criar em lote", 1),
+            ("  🎞   Trocar vídeo", 5),
+            ("  🎬   Criar em massa", 1),
+            ("  ✂   Separador de cena", 6),
             ("  👤   Perfil da Modelo", 2),
             ("  ⚙   Config AI", 3),
             ("  📤   Postador", 4),
