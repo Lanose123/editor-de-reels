@@ -155,6 +155,7 @@ def generate_with_retries(
     Propaga `FlowBlockerDetected` e `FlowGenerationRefused` imediatamente sem desperdício de créditos.
     """
     ingredients = collect_ingredients(sheet_photo, portrait_3x4, item.ref_image)
+    identity_count = max(0, len(ingredients) - 1)
     attempts = max(1, int(config.max_retries) + 1)
     last_exc: Exception | None = None
 
@@ -173,6 +174,7 @@ def generate_with_retries(
                 out_dir,
                 mode=item.mode or config.mode,
                 aspect_ratio=item.aspect_ratio or config.aspect_ratio,
+                identity_count=identity_count,
                 status_cb=status_cb,
                 cancel_cb=cancel_cb,
             )
@@ -214,6 +216,8 @@ class PlaywrightFlowDriver:
         self._pw = None
         self._ctx = None
         self._page = None
+        self._pinned_identity: tuple[str, ...] | None = None
+        self._pinned_url: str = ""
         self._cmd_q: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
 
@@ -311,6 +315,8 @@ class PlaywrightFlowDriver:
         self._page = None
         self._ctx = None
         self._pw = None
+        self._pinned_identity = None
+        self._pinned_url = ""
 
     def close(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -404,6 +410,7 @@ class PlaywrightFlowDriver:
         *,
         mode: str = "image",
         aspect_ratio: str = "9:16",
+        identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
     ) -> list[str]:
@@ -414,6 +421,7 @@ class PlaywrightFlowDriver:
                 out_dir,
                 mode=mode,
                 aspect_ratio=aspect_ratio,
+                identity_count=identity_count,
                 status_cb=status_cb,
                 cancel_cb=cancel_cb,
             )
@@ -560,42 +568,87 @@ class PlaywrightFlowDriver:
                 found.append((frame, locs.nth(i)))
         return found
 
+    def _remove_composer_chips(self, keep_first: int = 0) -> int:
+        """Remove chips/anexos do composer mantendo os `keep_first` primeiros (Folha + 3x4 fixos)."""
+        assert self._page is not None
+        removed = 0
+        try:
+            removed = int(
+                self._page.evaluate(
+                    """(keepFirst) => {
+                        const btns = [];
+                        for (const b of document.querySelectorAll('button')) {
+                            const r = b.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0 || r.width >= 48 || r.top < window.innerHeight * 0.45) continue;
+                            const txt = (b.innerText || '').trim().toLowerCase();
+                            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                            if (txt === 'close' || txt === 'cancel' || aria.includes('remove') || aria.includes('remover')) {
+                                btns.push({ el: b, x: r.left });
+                            }
+                        }
+                        btns.sort((a, b) => a.x - b.x);
+                        let count = 0;
+                        for (let i = btns.length - 1; i >= keepFirst; i--) {
+                            btns[i].el.click();
+                            count++;
+                        }
+                        return count;
+                    }""",
+                    keep_first,
+                )
+                or 0
+            )
+        except Exception:
+            pass
+        return removed
+
     def _upload_ingredients(
         self,
         ingredients: list[str],
+        *,
+        identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
     ) -> None:
         assert self._page is not None
         p = self._page
 
-        # Limpa chips de ingredientes anteriores presos perto da barra de prompt (metade inferior da tela)
-        try:
-            p.evaluate(
-                """() => {
-                    for (const b of document.querySelectorAll('button')) {
-                        const r = b.getBoundingClientRect();
-                        if (r.width <= 0 || r.height <= 0 || r.width >= 48 || r.top < window.innerHeight * 0.5) continue;
-                        const txt = (b.innerText || '').trim().toLowerCase();
-                        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-                        if (txt === 'close' || aria.includes('remove') || aria.includes('remover')) {
-                            b.click();
-                        }
-                    }
-                }"""
-            )
+        fixed_id = tuple(ingredients[:identity_count]) if identity_count > 0 else ()
+        cur_chips = self._count_attached_chips()
+        reuse_pinned = bool(
+            fixed_id
+            and self._pinned_identity == fixed_id
+            and self._pinned_url == (p.url or "")
+            and cur_chips >= identity_count
+        )
+
+        if reuse_pinned:
+            # Mantém Folha + 3x4 já subidas e remove apenas a referência anterior!
+            self._remove_composer_chips(keep_first=identity_count)
             p.wait_for_timeout(500)
-        except Exception:
-            pass
+            to_upload = list(ingredients[identity_count:])
+            if status_cb and to_upload:
+                status_cb(
+                    f"Folha + 3x4 já fixadas no Flow — subindo apenas a referência {Path(to_upload[0]).name}…"
+                )
+        else:
+            # 1º item do lote (ou mudou de modelo/projeto): sobe Folha + 3x4 + Referência 1 de uma vez!
+            self._remove_composer_chips(keep_first=0)
+            p.wait_for_timeout(500)
+            to_upload = list(ingredients)
+            if status_cb:
+                status_cb(f"1º envio do lote: subindo Folha + 3x4 + referência de uma vez ({len(to_upload)} arquivos)…")
+
+        if not to_upload:
+            return
 
         before_chips = self._count_attached_chips()
         before_imgs = self._snapshot_media_srcs()
 
-        # 1) Tenta input[type="file"] já montado no DOM (comum no Google Flow atual)
+        # 1) Tenta input[type="file"] já montado no DOM (envia todos de uma vez se suportar multiple!)
         file_inputs = self._find_all_file_inputs()
         uploaded_count = 0
 
         if file_inputs:
-            # Prefere input que aceita imagem
             chosen = file_inputs[0][1]
             for _fr, loc in file_inputs:
                 try:
@@ -606,20 +659,38 @@ class PlaywrightFlowDriver:
                 except Exception:
                     pass
 
-            for idx, ing in enumerate(ingredients, 1):
-                if status_cb:
-                    status_cb(f"Anexando ingrediente {idx}/{len(ingredients)}: {Path(ing).name}")
+            is_multi = False
+            try:
+                is_multi = bool(chosen.get_attribute("multiple") is not None)
+            except Exception:
+                pass
+
+            if is_multi and len(to_upload) > 1:
                 try:
-                    chosen.set_input_files(ing)
-                    p.wait_for_timeout(1200)
-                    self._confirm_crop_modal_if_open()
-                    p.wait_for_timeout(random.randint(600, 1000))
-                    uploaded_count += 1
+                    chosen.set_input_files(to_upload)
+                    p.wait_for_timeout(1600)
+                    for _ in range(len(to_upload)):
+                        if not self._confirm_crop_modal_if_open():
+                            break
+                    uploaded_count = len(to_upload)
                 except Exception:
-                    break
+                    uploaded_count = 0
+
+            if uploaded_count == 0:
+                for idx, ing in enumerate(to_upload, 1):
+                    if status_cb:
+                        status_cb(f"Anexando {idx}/{len(to_upload)}: {Path(ing).name}")
+                    try:
+                        chosen.set_input_files(ing)
+                        p.wait_for_timeout(1200)
+                        self._confirm_crop_modal_if_open()
+                        p.wait_for_timeout(random.randint(600, 1000))
+                        uploaded_count += 1
+                    except Exception:
+                        break
 
         # 2) Se não havia input[type="file"] (ou falhou), clica no botão '+' / 'add_2' / 'Upload'
-        if uploaded_count < len(ingredients):
+        if uploaded_count < len(to_upload):
             add_selectors = (
                 'button:has-text("add_2")',
                 'button:has(i:text-is("add_2"))',
@@ -637,10 +708,10 @@ class PlaywrightFlowDriver:
                 'button:has-text("Add")',
                 'button:has-text("Adicionar")',
             )
-            for idx in range(uploaded_count, len(ingredients)):
-                ing = ingredients[idx]
+            remaining = to_upload[uploaded_count:]
+            for idx, ing in enumerate(remaining, uploaded_count + 1):
                 if status_cb:
-                    status_cb(f"Anexando ingrediente {idx + 1}/{len(ingredients)}: {Path(ing).name}")
+                    status_cb(f"Anexando {idx}/{len(to_upload)}: {Path(ing).name}")
                 ok_one = False
                 for frame in p.frames:
                     if ok_one:
@@ -657,14 +728,21 @@ class PlaywrightFlowDriver:
                                         p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                                     else:
                                         btn.click()
-                                fc_info.value.set_files(ing)
-                                ok_one = True
+                                fc = fc_info.value
+                                if fc.is_multiple() and idx == 1 and len(to_upload) > 1:
+                                    fc.set_files(to_upload)
+                                    uploaded_count = len(to_upload)
+                                    ok_one = True
+                                else:
+                                    fc.set_files(ing)
+                                    uploaded_count += 1
+                                    ok_one = True
                             except Exception:
-                                # Clicar '+' pode abrir um menu com botão 'Upload' / 'Fazer upload'
                                 p.wait_for_timeout(500)
                                 sub_fi = self._find_all_file_inputs()
                                 if sub_fi:
                                     sub_fi[-1][1].set_input_files(ing)
+                                    uploaded_count += 1
                                     ok_one = True
                                 else:
                                     for up_sel in (
@@ -678,24 +756,32 @@ class PlaywrightFlowDriver:
                                             with p.expect_file_chooser(timeout=4000) as fc2:
                                                 up_btn.click()
                                             fc2.value.set_files(ing)
+                                            uploaded_count += 1
                                             ok_one = True
                                             break
                             if ok_one:
                                 p.wait_for_timeout(1200)
                                 self._confirm_crop_modal_if_open()
                                 p.wait_for_timeout(random.randint(600, 1000))
-                                uploaded_count += 1
                                 break
                         except Exception:
                             continue
+                if uploaded_count >= len(to_upload):
+                    break
 
         after_chips = self._count_attached_chips()
         after_imgs = self._snapshot_media_srcs()
         if uploaded_count == 0 or (after_chips <= before_chips and len(after_imgs) <= len(before_imgs)):
+            self._pinned_identity = None
+            self._pinned_url = ""
             raise RuntimeError(
                 "Upload das imagens não foi confirmado no Google Flow (nenhum anexo novo apareceu no composer). "
-                "Abra um projeto no Flow e clique em '🔎 Diagnóstico DOM' para verificar os botões."
+                "Abra um projeto no Flow e clique em '🔎 DOM' para verificar os botões."
             )
+
+        if fixed_id:
+            self._pinned_identity = fixed_id
+            self._pinned_url = p.url or ""
 
     def _find_create_button_box(self) -> dict | None:
         """Localiza o botão real de Criar/Gerar (`arrow_forward` / ícone de envio) e devolve sua bounding box."""
@@ -874,6 +960,7 @@ class PlaywrightFlowDriver:
         *,
         mode: str = "image",
         aspect_ratio: str = "9:16",
+        identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
     ) -> list[str]:
@@ -912,10 +999,8 @@ class PlaywrightFlowDriver:
                     "Caixa de prompt do Google Flow não encontrada. Abra um projeto no navegador do Flow."
                 )
 
-        # 1) Faz upload dos ingredientes (Folha + 3x4 + Referência) e confirma anexo
-        if status_cb:
-            status_cb(f"Enviando {len(ingredients)} ingredientes (Folha + 3x4 + Ref)…")
-        self._upload_ingredients(ingredients, status_cb=status_cb)
+        # 1) Sobe Folha + 3x4 + Ref 1 de uma vez no 1º item; nos seguintes reaproveita Folha + 3x4 e troca só a Ref
+        self._upload_ingredients(ingredients, identity_count=identity_count, status_cb=status_cb)
 
         if cancel_cb and cancel_cb():
             raise RuntimeError("Operação cancelada pelo usuário.")
