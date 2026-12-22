@@ -1860,7 +1860,7 @@ def preview(job: Job, t: float, wm: Watermark | None = None, photo_cache: dict[s
         cache = photo_cache if photo_cache is not None else _PHOTO_CACHE
         if job.photo not in cache:
             cache[job.photo] = load_photo(job.photo)
-        zoom = 1.0 + (0.06 * (t / max(0.1, job.cut))) if job.kenburns else 1.0
+        zoom = 1.0 + (0.06 * (t / max(0.01, job.cut))) if job.kenburns else 1.0
         bg = fit_photo(cache[job.photo], info.width, info.height, job.fit, job.pos_y, zoom=zoom)
         layer = _job_layer(info, job.text)
         with_out = resolve_outline(orig, job.text) if job.text.mode == "copy" else False
@@ -2065,8 +2065,10 @@ def render(
     """Gera o Reels final: intro com foto nova + restante do vídeo original + áudio original."""
     info = job.info or probe(job.reel)
     # Foto até o fim (Reels todo parado): o vídeo inteiro vira a foto nova, sem emenda.
+    fps = max(1.0, float(info.fps or 30.0))
     full = bool(info.duration) and job.cut >= info.duration - 0.15
-    cut = info.duration if full else max(0.2, min(job.cut, max(0.3, info.duration - 0.1)))
+    max_cut = max(0.01, info.duration - 0.05) if info.duration else max(0.01, job.cut)
+    cut = info.duration if full else max(0.01, min(job.cut, max_cut))
     photo_bgr = load_photo(job.photo)
     text_layer = _job_layer(info, job.text)
 
@@ -2076,11 +2078,11 @@ def render(
     intro_path = tmp_dir / "intro.mkv"
 
     try:
-        total_intro = max(1, int(round(cut * info.fps)))
+        total_intro = max(1, int(round(cut * fps)))
         enc_cmd = [
             FFMPEG, "-y", "-v", "error",
             "-f", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{info.width}x{info.height}", "-r", str(info.fps),
+            "-s", f"{info.width}x{info.height}", "-r", str(fps),
             "-i", "-",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-pix_fmt", "yuv420p",
             str(intro_path),
@@ -2090,22 +2092,39 @@ def render(
 
         cache = ComposeCache()
         with_out: bool | None = None
-        vf = f"fps={info.fps},scale={info.width}:{info.height}"
-        frames_gen = _ffmpeg_frames(job.reel, info.width, info.height, vf, extra_args=["-t", f"{cut:.3f}"])
+        vf = f"fps={fps},scale={info.width}:{info.height}"
+        # Para durações ultracurtas (ex.: 0.01s = 1 frame para capa), garante leitura de pelo menos 1 frame
+        read_dur = max(cut, 2.0 / fps)
+        frames_gen = _ffmpeg_frames(job.reel, info.width, info.height, vf, extra_args=["-t", f"{read_dur:.4f}"])
         written = 0
         for idx, orig in enumerate(frames_gen):
+            if written >= total_intro:
+                break
             if cancel_cb and cancel_cb():
                 enc_proc.kill()
                 raise Cancelled()
             if with_out is None:
                 with_out = resolve_outline(orig, job.text) if job.text.mode == "copy" else False
-            zoom = 1.0 + (0.06 * (idx / max(1, total_intro - 1))) if job.kenburns else 1.0
+            zoom = 1.0 + (0.06 * (idx / max(1, total_intro - 1))) if (job.kenburns and total_intro > 1) else 1.0
             bg = fit_photo(photo_bgr, info.width, info.height, job.fit, job.pos_y, zoom=zoom)
             frame = cache.compose(bg, orig, job.text, text_layer, with_out)
             enc_proc.stdin.write(frame.tobytes())
             written += 1
             if progress_cb:
                 progress_cb(min(0.6, 0.6 * (written / total_intro)))
+
+        # Fallback defensivo caso _ffmpeg_frames não retorne frame em cut ultracurto
+        if written == 0:
+            orig0 = read_frame(job.reel, 0.0)
+            if orig0 is None:
+                orig0 = np.zeros((info.height, info.width, 3), dtype=np.uint8)
+            elif orig0.shape[1] != info.width or orig0.shape[0] != info.height:
+                orig0 = cv2.resize(orig0, (info.width, info.height))
+            with_out = resolve_outline(orig0, job.text) if job.text.mode == "copy" else False
+            bg = fit_photo(photo_bgr, info.width, info.height, job.fit, job.pos_y, zoom=1.0)
+            frame = cache.compose(bg, orig0, job.text, text_layer, with_out)
+            enc_proc.stdin.write(frame.tobytes())
+            written = 1
 
         while written < total_intro and cache.last_out is not None:
             enc_proc.stdin.write(cache.last_out.tobytes())
@@ -2121,11 +2140,12 @@ def render(
 
         inputs = ["-i", str(intro_path), "-i", str(job.reel)]
         wm_layer = render_watermark(info.width, info.height, wm) if (wm and wm.enabled) else None
-        if full:
+        trim_start = max(cut, written / fps)
+        if full or (bool(info.duration) and trim_start >= info.duration - 0.05):
             fc = "[0:v]setsar=1,format=yuv420p"
         else:
             fc = (
-                f"[1:v]trim=start={cut:.4f},setpts=PTS-STARTPTS,fps={info.fps},setsar=1,format=yuv420p[b];"
+                f"[1:v]trim=start={trim_start:.4f},setpts=PTS-STARTPTS,fps={fps},setsar=1,format=yuv420p[b];"
                 f"[0:v]setsar=1,format=yuv420p[a];[a][b]concat=n=2:v=1"
             )
         if wm_layer is not None:

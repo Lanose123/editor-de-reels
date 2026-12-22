@@ -770,9 +770,11 @@ class Main(QMainWindow):
         cut_lbl = QLabel("A foto vai até:")
         cut_lbl.setObjectName("cap")
         self.cut_spin = QDoubleSpinBox()
-        self.cut_spin.setRange(0.2, 600.0)
-        self.cut_spin.setSingleStep(0.1)
+        self.cut_spin.setDecimals(2)
+        self.cut_spin.setRange(0.01, 600.0)
+        self.cut_spin.setSingleStep(0.05)
         self.cut_spin.setSuffix(" s")
+        self.cut_spin.setToolTip("Duração da foto inicial (mínimo 0,01 s = 1 frame para capa do Instagram)")
         self.cut_spin.valueChanged.connect(self.on_cut_changed)
 
         btn_cut_here = QPushButton("Marcar fim da foto aqui")
@@ -783,6 +785,9 @@ class Main(QMainWindow):
         btn_jump_photo.clicked.connect(lambda: self.seek(max(0.0, (self.cur.job.cut * 0.4) if self.cur else 0.0)))
         btn_jump_vid = QPushButton("Ver vídeo do final")
         btn_jump_vid.clicked.connect(lambda: self.seek((self.cur.job.cut + 0.35) if self.cur else 0.0))
+        btn_apply_cut_all = QPushButton("Aplicar duração a todos")
+        btn_apply_cut_all.setToolTip("Copia a duração atual da foto para todos os outros vídeos da lista")
+        btn_apply_cut_all.clicked.connect(self.apply_cut_all)
 
         cut_row.addWidget(cut_lbl)
         cut_row.addWidget(self.cut_spin)
@@ -794,6 +799,7 @@ class Main(QMainWindow):
         jump_row = QHBoxLayout()
         jump_row.addWidget(btn_jump_photo)
         jump_row.addWidget(btn_jump_vid)
+        jump_row.addWidget(btn_apply_cut_all)
         jump_row.addStretch()
         tl_lay.addLayout(jump_row)
         center_col.addWidget(tl_card)
@@ -1986,7 +1992,8 @@ class Main(QMainWindow):
             except Exception:
                 pass
         if item.ready:
-            self.seek(max(0.05, min(item.job.cut * 0.4, (item.job.info.duration if item.job.info else 2.0) - 0.05)))
+            max_t = max(0.0, (item.job.info.duration if item.job.info else 2.0) - 0.01)
+            self.seek(max(0.0, min(item.job.cut * 0.4, max_t)))
 
     def _update_photo_panel(self) -> None:
         item = self.cur
@@ -2036,7 +2043,7 @@ class Main(QMainWindow):
     def on_cut_changed(self, val: float) -> None:
         if self.cur is None or self.loading_ui:
             return
-        self.cur.job.cut = round(val, 2)
+        self.cur.job.cut = max(0.01, round(val, 2))
         self._mark_dirty()
         self.refresh_reel_row(self.cur)
         self.schedule_preview()
@@ -2044,14 +2051,31 @@ class Main(QMainWindow):
     def cut_here(self) -> None:
         if self.cur is None:
             return
-        self.cut_spin.setValue(max(0.2, self._current_time()))
+        self.cut_spin.setValue(max(0.01, round(self._current_time(), 2)))
 
     def redetect_cut(self) -> None:
         if self.cur is None:
             return
         cut = core.detect_cut(self.cur.job.reel, self.cur.job.info)
-        self.cut_spin.setValue(cut)
-        self.seek(max(0.05, cut * 0.4))
+        self.cut_spin.setValue(max(0.01, cut))
+        self.seek(max(0.0, cut * 0.4))
+
+    def apply_cut_all(self) -> None:
+        if not self.items:
+            return
+        cut_val = max(0.01, round(self.cut_spin.value(), 2))
+        count = 0
+        for it in self.items:
+            dur = it.job.info.duration if (it.job.info and it.job.info.duration) else 0.0
+            target_cut = min(cut_val, round(dur, 2)) if dur > 0 else cut_val
+            it.job.cut = max(0.01, round(target_cut, 2))
+            self.refresh_reel_row(it)
+            count += 1
+        self._mark_dirty()
+        self.schedule_preview()
+        self.status.setText(
+            f"Duração da foto ({cut_val:.2f} s) aplicada a {count} vídeo{'s' if count != 1 else ''}."
+        )
 
     def on_setting(self) -> None:
         self._sync_mode_boxes()
@@ -2166,7 +2190,7 @@ class Main(QMainWindow):
         if self.cur is None:
             return
         if self._current_time() > self.cur.job.cut:
-            self.seek(max(0.05, self.cur.job.cut * 0.4))
+            self.seek(max(0.0, self.cur.job.cut * 0.4))
         self.view_orig.picking = True
         self.view_orig.setCursor(Qt.CursorShape.CrossCursor)
         self.view_orig.update()
