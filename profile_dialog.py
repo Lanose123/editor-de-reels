@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -136,6 +137,40 @@ class ProfilePage(QWidget):
         ic.addWidget(btn_save)
         lay.addWidget(info_card)
 
+        id_card, idc = ui_common.card("Identidade da Modelo (Google Flow / Face Swap)")
+        id_row = QHBoxLayout()
+
+        sheet_col = QVBoxLayout()
+        self.lbl_sheet_thumb = QLabel("Sem Folha")
+        self.lbl_sheet_thumb.setFixedSize(90, 110)
+        self.lbl_sheet_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_sheet_thumb.setStyleSheet("background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 6px; color: #64748B;")
+        self.lbl_sheet_name = QLabel("Folha (Character Sheet): —")
+        self.lbl_sheet_name.setStyleSheet("color: #94A3B8; font-size: 8.5pt;")
+        btn_sheet = QPushButton("📄 Escolher Folha…")
+        btn_sheet.clicked.connect(self._pick_sheet_photo)
+        sheet_col.addWidget(self.lbl_sheet_thumb, 0, Qt.AlignmentFlag.AlignHCenter)
+        sheet_col.addWidget(self.lbl_sheet_name)
+        sheet_col.addWidget(btn_sheet)
+
+        p34_col = QVBoxLayout()
+        self.lbl_3x4_thumb = QLabel("Sem 3x4")
+        self.lbl_3x4_thumb.setFixedSize(90, 110)
+        self.lbl_3x4_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_3x4_thumb.setStyleSheet("background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 6px; color: #64748B;")
+        self.lbl_3x4_name = QLabel("Foto 3x4: —")
+        self.lbl_3x4_name.setStyleSheet("color: #94A3B8; font-size: 8.5pt;")
+        btn_3x4 = QPushButton("🪪 Escolher Foto 3x4…")
+        btn_3x4.clicked.connect(self._pick_3x4_photo)
+        p34_col.addWidget(self.lbl_3x4_thumb, 0, Qt.AlignmentFlag.AlignHCenter)
+        p34_col.addWidget(self.lbl_3x4_name)
+        p34_col.addWidget(btn_3x4)
+
+        id_row.addLayout(sheet_col, 1)
+        id_row.addLayout(p34_col, 1)
+        idc.addLayout(id_row)
+        lay.addWidget(id_card)
+
         lists_row = QHBoxLayout()
 
         p_card, pc = ui_common.card("Fotos anexadas da modelo")
@@ -166,6 +201,16 @@ class ProfilePage(QWidget):
 
         lay.addLayout(lists_row, 1)
 
+    @staticmethod
+    def _set_thumb(lbl: QLabel, path: str, empty_txt: str) -> None:
+        if path and Path(path).is_file():
+            pix = QPixmap(path)
+            if not pix.isNull():
+                lbl.setPixmap(pix.scaled(86, 106, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                return
+        lbl.setPixmap(QPixmap())
+        lbl.setText(empty_txt)
+
     def set_profile(self, prof: profiles.ModelProfile | None) -> None:
         self.profile = prof
         if prof is None:
@@ -175,17 +220,43 @@ class ProfilePage(QWidget):
             self.notes_edit.clear()
             self.photos_list.clear()
             self.audios_list.clear()
+            self._set_thumb(self.lbl_sheet_thumb, "", "Sem Folha")
+            self._set_thumb(self.lbl_3x4_thumb, "", "Sem 3x4")
+            self.lbl_sheet_name.setText("Folha (Character Sheet): —")
+            self.lbl_3x4_name.setText("Foto 3x4: —")
             return
         self.lbl_title.setText(f"Perfil: {prof.name}")
         self.name_edit.setText(prof.name)
         self.style_edit.setText(prof.niche_style)
         self.notes_edit.setPlainText(prof.notes)
+        self._set_thumb(self.lbl_sheet_thumb, prof.sheet_photo, "Sem Folha")
+        self._set_thumb(self.lbl_3x4_thumb, prof.portrait_3x4, "Sem 3x4")
+        self.lbl_sheet_name.setText(f"Folha: {Path(prof.sheet_photo).name}" if prof.sheet_photo else "Folha (Character Sheet): —")
+        self.lbl_3x4_name.setText(f"Foto 3x4: {Path(prof.portrait_3x4).name}" if prof.portrait_3x4 else "Foto 3x4: —")
         self.photos_list.clear()
         for p in prof.photos:
             self.photos_list.addItem(Path(p).name)
         self.audios_list.clear()
         for a in prof.audios:
             self.audios_list.addItem(Path(a).name)
+
+    def _pick_sheet_photo(self) -> None:
+        if not self.profile:
+            return
+        f, _ = QFileDialog.getOpenFileName(self, "Selecionar Folha da Modelo", "", "Imagens (*.jpg *.jpeg *.png *.webp)")
+        if f:
+            profiles.set_identity_photo(self.profile, f, "sheet")
+            self.set_profile(self.profile)
+            self.profile_updated.emit(self.profile)
+
+    def _pick_3x4_photo(self) -> None:
+        if not self.profile:
+            return
+        f, _ = QFileDialog.getOpenFileName(self, "Selecionar Foto 3x4 da Modelo", "", "Imagens (*.jpg *.jpeg *.png *.webp)")
+        if f:
+            profiles.set_identity_photo(self.profile, f, "3x4")
+            self.set_profile(self.profile)
+            self.profile_updated.emit(self.profile)
 
     def _switch_profile(self) -> None:
         dlg = ProfileDialog(self)

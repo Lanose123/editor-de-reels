@@ -49,6 +49,7 @@ import ai_config_ui
 import batch_ui
 import core
 import emojis
+import flow_ui
 import poster_ui
 import profile_dialog
 import projeto
@@ -1053,15 +1054,18 @@ class Main(QMainWindow):
         self.poster_page = poster_ui.PosterPage()
         self.swap_video_page = swap_video_ui.SwapVideoPage()
         self.scene_splitter_page = scene_splitter_ui.SceneSplitterPage()
+        self.flow_page = flow_ui.FlowAutomationPage()
         self.stack.addWidget(self.batch_page)           # 1
         self.stack.addWidget(self.profile_page)         # 2
         self.stack.addWidget(self.ai_config_page)       # 3
         self.stack.addWidget(self.poster_page)          # 4
         self.stack.addWidget(self.swap_video_page)      # 5
         self.stack.addWidget(self.scene_splitter_page)  # 6
+        self.stack.addWidget(self.flow_page)            # 7
 
         self.profile_page.profile_updated.connect(self.set_active_profile)
         self.ai_config_page.config_saved.connect(self.set_active_profile)
+        self.flow_page.profile_updated.connect(self.set_active_profile)
 
     def set_active_profile(self, prof) -> None:
         self.batch_page.set_profile(prof)
@@ -1070,6 +1074,7 @@ class Main(QMainWindow):
         self.poster_page.set_profile(prof)
         self.swap_video_page.set_profile(prof)
         self.scene_splitter_page.set_profile(prof)
+        self.flow_page.set_profile(prof)
         if hasattr(self, "sb_profile_lbl"):
             if prof is not None:
                 st = f" • {prof.niche_style}" if prof.niche_style else ""
@@ -1119,6 +1124,7 @@ class Main(QMainWindow):
             ("  🎞   Trocar vídeo", 5),
             ("  🎬   Criar em massa", 1),
             ("  ✂   Separador de cena", 6),
+            ("  ⚡   Automação Flow", 7),
             ("  👤   Perfil da Modelo", 2),
             ("  ⚙   Config AI", 3),
             ("  📤   Postador", 4),
@@ -2599,6 +2605,8 @@ class Main(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.cancel_flag = True
+        if hasattr(self, "flow_page"):
+            self.flow_page.shutdown()
         save_config(self.cfg)
         super().closeEvent(event)
 
