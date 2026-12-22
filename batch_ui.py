@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import anti_copy
+import anti_copy_ui
 import batch_create
 import core
 import gemini_helper
@@ -556,12 +558,14 @@ class BatchCreatePage(QWidget):
 
         rl.addWidget(insp_tabs, 1)
 
+        self.anti_copy_ctrl = anti_copy_ui.AntiCopyControl()
         self.prog = QProgressBar()
         self.prog.setTextVisible(False)
         self.btn_export = QPushButton("⬆  Exportar Lote")
         self.btn_export.setObjectName("primary")
         self.btn_export.setMinimumHeight(40)
         self.btn_export.clicked.connect(self._export_all)
+        rl.addWidget(self.anti_copy_ctrl)
         rl.addWidget(self.prog)
         rl.addWidget(self.btn_export)
 
@@ -1173,6 +1177,7 @@ class BatchCreatePage(QWidget):
         core.prewarm_emojis(all_text)
         total = len(items_snapshot)
         clean = self.clean_cb.isChecked()
+        ac_cfg = self.anti_copy_ctrl.get_config()
         self.btn_export.setEnabled(False)
         self.prog.setMaximum(total)
         self.prog.setValue(0)
@@ -1188,6 +1193,8 @@ class BatchCreatePage(QWidget):
             for idx, it in enumerate(items_snapshot, 1):
                 dst = Path(out_dir) / f"reel_lote_{idx:03d}.mp4"
                 batch_create.render_batch_item(it, dst, clean=clean)
+                if ac_cfg.enabled:
+                    anti_copy.apply_anti_copy(dst, cfg=ac_cfg)
                 it.status = "Pronto"
                 if w is not None:
                     w.signals.progress.emit(float(idx))

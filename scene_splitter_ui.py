@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import anti_copy_ui
 import core
 import profiles
 import ui_common
@@ -201,6 +202,9 @@ class SceneSplitterPage(QWidget):
         out_row.addWidget(self.out_dir_edit, 1)
         out_row.addWidget(b_out)
         rl.addLayout(out_row)
+
+        self.anti_copy_ctrl = anti_copy_ui.AntiCopyControl()
+        rl.addWidget(self.anti_copy_ctrl)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -486,12 +490,14 @@ class SceneSplitterPage(QWidget):
         export_first = self.cb_export_first.isChecked()
         keep_audio = self.cb_keep_audio.isChecked()
         clean = self.cb_clean_meta.isChecked()
+        ac_cfg = self.anti_copy_ctrl.get_config()
 
         self._cancelled = False
         self.btn_export.setEnabled(False)
         self.btn_cancel.setEnabled(True)
         self.progress.setValue(0)
-        self._log(f"Iniciando separação de {len(self.items)} vídeo(s) → {out_dir}")
+        ac_tag = " + Anti-Cópia ON" if ac_cfg.enabled else ""
+        self._log(f"Iniciando separação de {len(self.items)} vídeo(s){ac_tag} → {out_dir}")
 
         w = ui_common.Worker(
             video_tools.split_scenes_batch,
@@ -500,6 +506,7 @@ class SceneSplitterPage(QWidget):
             export_first=export_first,
             keep_audio=keep_audio,
             clean=clean,
+            anti_copy_cfg=ac_cfg,
             cancel_cb=lambda: self._cancelled,
         )
         w.kwargs["progress_cb"] = w.signals.progress.emit

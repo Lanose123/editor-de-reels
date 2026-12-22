@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import anti_copy_ui
 import batch_create
 import core
 import profiles
@@ -266,6 +267,9 @@ class SwapVideoPage(QWidget):
         out_row.addWidget(self.out_dir_edit, 1)
         out_row.addWidget(b_out)
         rl.addLayout(out_row)
+
+        self.anti_copy_ctrl = anti_copy_ui.AntiCopyControl()
+        rl.addWidget(self.anti_copy_ctrl)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -573,12 +577,14 @@ class SwapVideoPage(QWidget):
             return
         out_dir = Path(self.out_dir_edit.text().strip() or str(RAIZ / "edicoes" / "trocar_video"))
         clean = self.cb_clean_meta.isChecked()
+        ac_cfg = self.anti_copy_ctrl.get_config()
 
         self._cancelled = False
         self.btn_export.setEnabled(False)
         self.btn_cancel.setEnabled(True)
         self.progress.setValue(0)
-        self._log(f"Exportando {len(self.items)} vídeo(s) para {out_dir}…")
+        ac_tag = " + Anti-Cópia ON" if ac_cfg.enabled else ""
+        self._log(f"Exportando {len(self.items)} vídeo(s){ac_tag} para {out_dir}…")
 
         items_snap = list(self.items)
 
@@ -595,6 +601,7 @@ class SwapVideoPage(QWidget):
                         it,
                         out_dir / out_name,
                         clean=clean,
+                        anti_copy_cfg=ac_cfg,
                         cancel_cb=lambda: self._cancelled,
                     )
                     ok += 1

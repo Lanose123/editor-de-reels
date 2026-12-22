@@ -133,6 +133,7 @@ def split_second_scene(
     export_first: bool = False,
     keep_audio: bool = True,
     clean: bool = True,
+    anti_copy_cfg=None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> tuple[Path, Path | None, float]:
     """Separa e exporta a 2ª cena (e opcionalmente a 1ª cena) de um vídeo de 2 tempos.
@@ -181,6 +182,10 @@ def split_second_scene(
         raise RuntimeError(res2.stderr.strip() or f"Erro ao extrair 2ª cena de {src.name}")
     if clean:
         core.exiftool_clean(out_second)
+    if anti_copy_cfg is not None and anti_copy_cfg.enabled:
+        import anti_copy
+
+        anti_copy.apply_anti_copy(out_second, cfg=anti_copy_cfg, cancel_cb=cancel_cb)
 
     if out_first is not None:
         if cancel_cb and cancel_cb():
@@ -200,6 +205,10 @@ def split_second_scene(
             raise RuntimeError(res1.stderr.strip() or f"Erro ao extrair 1ª cena de {src.name}")
         if clean:
             core.exiftool_clean(out_first)
+        if anti_copy_cfg is not None and anti_copy_cfg.enabled:
+            import anti_copy
+
+            anti_copy.apply_anti_copy(out_first, cfg=anti_copy_cfg, cancel_cb=cancel_cb)
 
     return out_second, out_first, cut_val
 
@@ -211,6 +220,7 @@ def split_scenes_batch(
     export_first: bool = False,
     keep_audio: bool = True,
     clean: bool = True,
+    anti_copy_cfg=None,
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> dict:
@@ -231,6 +241,7 @@ def split_scenes_batch(
                 export_first=export_first,
                 keep_audio=keep_audio,
                 clean=clean,
+                anti_copy_cfg=anti_copy_cfg,
                 cancel_cb=cancel_cb,
             )
             item.cut = used_cut
@@ -342,6 +353,7 @@ def render_swap_video(
     out_path: str | Path,
     *,
     clean: bool = True,
+    anti_copy_cfg=None,
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> Path:
@@ -406,6 +418,10 @@ def render_swap_video(
             raise RuntimeError(res.stderr.strip() or f"Erro ao renderizar Trocar Vídeo ({ref_p.name})")
         if clean:
             core.exiftool_clean(out_p)
+        if anti_copy_cfg is not None and anti_copy_cfg.enabled:
+            import anti_copy
+
+            anti_copy.apply_anti_copy(out_p, cfg=anti_copy_cfg, cancel_cb=cancel_cb)
         if progress_cb:
             progress_cb(1.0)
         item.cut = cut_val

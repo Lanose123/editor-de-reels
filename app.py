@@ -46,6 +46,8 @@ from PySide6.QtWidgets import (
 )
 
 import ai_config_ui
+import anti_copy
+import anti_copy_ui
 import batch_ui
 import core
 import emojis
@@ -1041,6 +1043,7 @@ class Main(QMainWindow):
         self.cancel_btn = QPushButton("Cancelar")
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(lambda: setattr(self, "cancel_flag", True))
+        self.anti_copy_ctrl = anti_copy_ui.AntiCopyControl(compact=True)
         self.export_btn = QPushButton("Gerar todos os vídeos")
         self.export_btn.setObjectName("primary")
         self.export_btn.clicked.connect(self.export_all)
@@ -1048,6 +1051,7 @@ class Main(QMainWindow):
         bot.addWidget(self.review_lbl)
         bot.addWidget(self.pbar)
         bot.addWidget(self.cancel_btn)
+        bot.addWidget(self.anti_copy_ctrl)
         bot.addWidget(self.export_btn)
         page_lay.addLayout(bot)
 
@@ -2579,6 +2583,7 @@ class Main(QMainWindow):
 
         wm = self.watermark()
         clean = self.clean_cb.isChecked()
+        ac_cfg = self.anti_copy_ctrl.get_config()
         total = len(tasks)
 
         def run():
@@ -2591,10 +2596,14 @@ class Main(QMainWindow):
                 out_file = core.output_name(out_dir, job.reel, photo_path)
 
                 def prog(p: float, i=idx):
-                    overall = (i + p) / total
+                    scale = 0.8 if ac_cfg.enabled else 1.0
+                    overall = (i + p * scale) / total
                     self._export_worker.signals.progress.emit(overall)
 
                 core.render(job, out_file, wm=wm, clean=clean, progress_cb=prog, cancel_cb=lambda: self.cancel_flag)
+                if ac_cfg.enabled and not self.cancel_flag:
+                    anti_copy.apply_anti_copy(out_file, cfg=ac_cfg, cancel_cb=lambda: self.cancel_flag)
+                    self._export_worker.signals.progress.emit((idx + 1) / total)
                 done_files.append(str(out_file))
             return done_files
 
