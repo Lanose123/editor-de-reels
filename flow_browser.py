@@ -25,7 +25,7 @@ from typing import Callable, Protocol
 
 import flow_queue
 
-FLOW_URL = "https://labs.google/fx/tools/flow"
+FLOW_URL = "https://flow.google.com/"
 
 _AUTH_URL_PARTS = (
     "accounts.google.com",
@@ -33,17 +33,48 @@ _AUTH_URL_PARTS = (
     "/servicelogin",
     "/v3/signin",
 )
+_AUTH_TEXT_PARTS = (
+    "escolha uma conta",
+    "choose an account",
+    "use outra conta",
+    "use another account",
+)
+_CAPTCHA_TEXT_PARTS = (
+    "verificação de humano",
+    "verifique se você é humano",
+    "verify you're human",
+    "verify that you are human",
+    "human verification",
+    "não sou um robô",
+    "i'm not a robot",
+    "recaptcha",
+    "captcha",
+)
+_UNUSUAL_ACTIVITY_PARTS = (
+    "atividade incomum",
+    "unusual activity",
+    "tráfego incomum",
+    "unusual traffic",
+    "muitas solicitações",
+    "too many requests",
+    "detectamos atividade",
+)
+_MODEL_LIMIT_PARTS = (
+    "daily limit reached",
+    "usage limit reached",
+    "limite diário atingido",
+    "limite de uso atingido",
+    "model limit",
+    "limite do modelo",
+    "rate limit",
+)
 _CREDITS_TEXT_PARTS = (
     "out of credits",
     "no ai credits",
     "not enough credits",
     "insufficient credits",
-    "daily limit reached",
-    "usage limit reached",
     "créditos esgotados",
     "sem créditos",
-    "limite diário atingido",
-    "limite de uso atingido",
     "upgrade to continue",
 )
 _POLICY_TEXT_PARTS = (
@@ -53,16 +84,26 @@ _POLICY_TEXT_PARTS = (
     "unable to generate",
     "blocked by safety",
     "viola nossas políticas",
+    "violação de política",
+    "conteúdo bloqueado",
     "não foi possível gerar",
 )
 
 
 class FlowBlockerDetected(RuntimeError):
-    """Levantada quando falta login Google, há desafio de conta ou os créditos acabaram."""
+    """Levantada quando falta login Google, CAPTCHA/verificação humana ou créditos acabaram."""
+
+
+class FlowUnusualActivity(RuntimeError):
+    """Levantada quando o Flow reporta atividade incomum (exige reload ou pausa de 5 min sem rajada)."""
+
+
+class FlowModelLimitReached(RuntimeError):
+    """Levantada quando o modelo principal atinge limite (permite fallback para Nano Banana 2.1)."""
 
 
 class FlowGenerationRefused(RuntimeError):
-    """Levantada quando o Flow recusa apenas o item atual por filtro/política."""
+    """Levantada quando o Flow recusa o item atual por filtro/política."""
 
 
 class FlowDriver(Protocol):
@@ -78,6 +119,7 @@ class FlowDriver(Protocol):
         resolution: str = "1k",
         thinking_level: str = "Baixo",
         batch_count: int = 4,
+        prefer_2k_download: bool = True,
         identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
@@ -87,35 +129,82 @@ class FlowDriver(Protocol):
 def detect_flow_blocker(url: str, body_text: str = "") -> tuple[str | None, str]:
     """Analisa URL e texto da página do Google Flow.
 
-    Retorna `(mensagem, tipo)` onde `tipo` é `"auth"`, `"credits"`, `"policy"` ou `""`.
+    Retorna `(mensagem, tipo)` onde `tipo` é:
+    `"captcha"`, `"auth"`, `"unusual_activity"`, `"model_limit"`, `"credits"`, `"policy"` ou `""`.
     """
     u = (url or "").lower()
+    low = (body_text or "").lower()
+
+    # 1) Verificação de humano / CAPTCHA: parar imediatamente e chamar o usuário
+    for phrase in _CAPTCHA_TEXT_PARTS:
+        if phrase in low:
+            return (
+                f"Verificação de humano/CAPTCHA detectada ('{phrase}'). "
+                "Fila pausada — conclua manualmente no navegador do Flow.",
+                "captcha",
+            )
+
+    # 2) Login Google / Seletor de contas: login sempre manual
     for part in _AUTH_URL_PARTS:
         if part in u:
             return "Login na conta Google pendente ou sessão expirada no Google Flow.", "auth"
+    for phrase in _AUTH_TEXT_PARTS:
+        if phrase in low:
+            return "Seletor de contas Google detectado. Conclua o login manualmente no navegador do Flow.", "auth"
 
-    low = (body_text or "").lower()
+    # 3) Atividade incomum: não insistir em rajada (recarregar ou aguardar 5 min)
+    for phrase in _UNUSUAL_ACTIVITY_PARTS:
+        if phrase in low:
+            return f"Atividade incomum detectada no Google Flow ('{phrase}').", "unusual_activity"
+
+    # 4) Limite do modelo (permite fallback automático para Nano Banana 2.1)
+    for phrase in _MODEL_LIMIT_PARTS:
+        if phrase in low:
+            return f"Limite de geração atingido no Google Flow ('{phrase}').", "model_limit"
+
+    # 5) Créditos esgotados (NÃO dispara em 'A geração vai usar 0 créditos')
     for phrase in _CREDITS_TEXT_PARTS:
         if phrase in low:
-            return f"Créditos/limite do Google Flow atingido ('{phrase}'). Fila pausada.", "credits"
+            return f"Créditos do Google Flow esgotados ('{phrase}'). Fila pausada.", "credits"
+
+    # 6) Recusa por política de conteúdo (tenta até 5x ajustando 1 detalhe mínimo da vestimenta)
     for phrase in _POLICY_TEXT_PARTS:
         if phrase in low:
             return f"Geração recusada pelo filtro do Google Flow ('{phrase}').", "policy"
+
     return None, ""
 
 
-def collect_ingredients(sheet_photo: str, portrait_3x4: str, ref_image: str) -> list[str]:
-    """Monta e valida a lista ordenada de ingredientes `[Folha, 3x4, Referência]`."""
+def collect_ingredients(
+    sheet_photo: str,
+    portrait_3x4: str,
+    ref_image: str,
+    *,
+    include_3x4: bool = True,
+    require_sheet: bool = True,
+) -> list[str]:
+    """Monta e valida a lista ordenada de ingredientes `[Folha, (3x4 opcional), Referência]`.
+
+    Regra operacional: folha da modelo é obrigatória (`require_sheet=True`); sem folha anexada não gera.
+    """
     ref_p = Path(ref_image) if ref_image else None
     if not ref_p or not ref_p.is_file():
         raise FileNotFoundError(f"Imagem de referência não encontrada: {ref_image}")
 
     out: list[str] = []
-    for cand in (sheet_photo, portrait_3x4):
-        if cand:
-            p = Path(cand)
-            if p.is_file() and str(p) not in out:
-                out.append(str(p))
+    sheet_p = Path(sheet_photo) if sheet_photo else None
+    has_sheet = bool(sheet_p and sheet_p.is_file())
+    if has_sheet and sheet_p is not None:
+        out.append(str(sheet_p))
+    elif require_sheet:
+        raise ValueError(
+            "Sem imagem Folha da modelo configurada! Anexe a Folha no perfil antes de gerar."
+        )
+
+    if include_3x4 and portrait_3x4:
+        p34 = Path(portrait_3x4)
+        if p34.is_file() and str(p34) not in out:
+            out.append(str(p34))
 
     if not out:
         raise ValueError(
@@ -143,6 +232,25 @@ def has_playwright() -> bool:
         return False
 
 
+def _sleep_cancelable(
+    seconds: int,
+    *,
+    cancel_cb: Callable[[], bool] | None = None,
+    status_cb: Callable[[str], None] | None = None,
+    label: str = "Aguardando",
+) -> None:
+    rem = max(0, int(seconds))
+    while rem > 0:
+        if cancel_cb and cancel_cb():
+            raise RuntimeError("Operação cancelada pelo usuário.")
+        if status_cb and (rem == seconds or rem % 15 == 0 or rem <= 5):
+            mm, ss = divmod(rem, 60)
+            status_cb(f"{label} ({mm:02d}:{ss:02d})…")
+        step = min(1, rem)
+        time.sleep(step)
+        rem -= step
+
+
 def generate_with_retries(
     driver: FlowDriver,
     item: flow_queue.FlowJobItem,
@@ -151,56 +259,170 @@ def generate_with_retries(
     sheet_photo: str,
     portrait_3x4: str,
     out_dir: str | Path,
+    identity_anchor: str = "",
+    model_label: str = "",
+    failures_json_path: str | Path | None = None,
+    write_prompt_kit: bool = True,
     log_cb: Callable[[str], None] | None = None,
     status_cb: Callable[[str], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> list[str]:
-    """Executa geração no Google Flow com retry/backoff em erros transitórios.
+    """Executa geração no Google Flow seguindo o procedimento operacional validado:
 
-    Propaga `FlowBlockerDetected` e `FlowGenerationRefused` imediatamente sem desperdício de créditos.
+    - Exige Folha da modelo anexada (+ 3x4 opcional conforme `config.include_3x4`).
+    - Injeta âncora de identidade no prompt.
+    - Se bater limite no modelo principal (ex.: Nano Banana 3), faz fallback automático para `Nano Banana 2.1`.
+    - Se der atividade incomum, recarrega/aguarda cooldown (padrão 5 min) sem insistir em rajada.
+    - Se o Flow recusar por política, tenta até 5x alterando 1 detalhe mínimo da vestimenta por vez;
+      se esgotar, grava `FALHADO NO FLOW` no JSON de falhas da modelo e propaga para seguir à próxima referência.
+    - Propaga `FlowBlockerDetected` (login/CAPTCHA/créditos) imediatamente sem retry.
     """
-    ingredients = collect_ingredients(sheet_photo, portrait_3x4, item.ref_image)
+    ingredients = collect_ingredients(
+        sheet_photo,
+        portrait_3x4,
+        item.ref_image,
+        include_3x4=bool(config.include_3x4),
+        require_sheet=True,
+    )
     identity_count = max(0, len(ingredients) - 1)
-    attempts = max(1, int(config.max_retries) + 1)
+    base_prompt = flow_queue.build_identity_prompt(
+        item.prompt or config.default_prompt,
+        identity_anchor=identity_anchor,
+    )
+
+    transient_max = max(1, int(config.max_retries) + 1)
+    policy_max = max(1, int(config.policy_max_retries))
+    active_model = (config.model_name or "Nano Banana 3").strip()
+    fallback_model = (config.fallback_model_name or "Nano Banana 2.1").strip()
+
+    transient_attempts = 0
+    policy_attempts = 0
+    unusual_recoveries = 0
+    fallback_used = False
+    current_prompt = base_prompt
     last_exc: Exception | None = None
 
-    for attempt in range(1, attempts + 1):
+    while True:
         if cancel_cb and cancel_cb():
             raise RuntimeError("Operação cancelada pelo usuário.")
+
         try:
             if log_cb:
+                tag = f"política {policy_attempts + 1}/{policy_max}" if policy_attempts > 0 else f"tentativa {transient_attempts + 1}/{transient_max}"
                 log_cb(
-                    f"Tentativa {attempt}/{attempts} — {Path(item.ref_image).name} "
+                    f"[{active_model}] {tag} — {Path(item.ref_image).name} "
                     f"({len(ingredients)} ingredientes)…"
                 )
             outputs = driver.generate_item(
                 ingredients,
-                item.prompt or config.default_prompt,
+                current_prompt,
                 out_dir,
                 mode=item.mode or config.mode,
                 aspect_ratio=item.aspect_ratio or config.aspect_ratio,
-                model_name=config.model_name,
+                model_name=active_model,
                 resolution=config.resolution,
                 thinking_level=config.thinking_level,
                 batch_count=config.batch_count,
+                prefer_2k_download=bool(config.prefer_2k_download),
                 identity_count=identity_count,
                 status_cb=status_cb,
                 cancel_cb=cancel_cb,
             )
             if not outputs:
                 raise RuntimeError("Nenhum arquivo gerado foi baixado do Google Flow.")
+            if write_prompt_kit:
+                try:
+                    flow_queue.append_prompt_kit(
+                        out_dir,
+                        model_name=model_label,
+                        ref_image=item.ref_image,
+                        prompt=current_prompt,
+                        output_paths=outputs,
+                        flow_model=active_model,
+                    )
+                except Exception:
+                    pass
             return outputs
-        except (FlowBlockerDetected, FlowGenerationRefused):
+
+        except FlowBlockerDetected:
+            # Login Google / CAPTCHA / verificação de humano / créditos esgotados: parar imediatamente
             raise
+
+        except FlowModelLimitReached as exc:
+            if not fallback_used and fallback_model and fallback_model.lower() != active_model.lower():
+                fallback_used = True
+                if log_cb:
+                    log_cb(f"⚠ Limite em '{active_model}' ({exc}). Alternando automaticamente para '{fallback_model}'…")
+                active_model = fallback_model
+                continue
+            raise FlowBlockerDetected(f"Limite atingido no modelo '{active_model}': {exc}") from exc
+
+        except FlowUnusualActivity as exc:
+            unusual_recoveries += 1
+            if unusual_recoveries > 1:
+                raise FlowBlockerDetected(
+                    f"Atividade incomum persistente no Google Flow ({exc}). Fila pausada."
+                ) from exc
+            wait_s = max(30, int(config.unusual_activity_wait_seconds))
+            if log_cb:
+                log_cb(
+                    f"⚠ Atividade incomum detectada ({exc}). Recarregando e aguardando {wait_s}s "
+                    "(sem insistir em rajada)…"
+                )
+            reload_fn = getattr(driver, "reload_page", None)
+            if callable(reload_fn):
+                try:
+                    reload_fn()
+                except Exception:
+                    pass
+            _sleep_cancelable(
+                wait_s,
+                cancel_cb=cancel_cb,
+                status_cb=status_cb,
+                label="Pausa anti-block (atividade incomum)",
+            )
+            continue
+
+        except FlowGenerationRefused as exc:
+            policy_attempts += 1
+            if policy_attempts < policy_max:
+                current_prompt = flow_queue.apply_policy_tweak(base_prompt, policy_attempts + 1)
+                if log_cb:
+                    log_cb(
+                        f"⚠ Filtro de política ({policy_attempts}/{policy_max}) em {Path(item.ref_image).name}. "
+                        "Ajustando 1 detalhe mínimo da vestimenta no prompt…"
+                    )
+                _sleep_cancelable(4, cancel_cb=cancel_cb)
+                continue
+
+            fail_msg = f"FALHADO NO FLOW ({policy_attempts}x política): {exc}"
+            if failures_json_path is not None:
+                try:
+                    flow_queue.record_flow_failure(
+                        failures_json_path,
+                        model_id=model_label or "modelo",
+                        ref_image=item.ref_image,
+                        prompt=current_prompt,
+                        reason=str(exc),
+                        attempts=policy_attempts,
+                        status="FALHADO NO FLOW",
+                    )
+                except Exception:
+                    pass
+            raise FlowGenerationRefused(fail_msg) from exc
+
         except Exception as exc:
             last_exc = exc
+            transient_attempts += 1
             if log_cb:
-                log_cb(f"Falha na tentativa {attempt}/{attempts}: {exc}")
-            if attempt < attempts:
-                wait_s = min(20, 4 * attempt)
+                log_cb(f"Falha na tentativa {transient_attempts}/{transient_max}: {exc}")
+            if transient_attempts < transient_max:
+                wait_s = min(20, 4 * transient_attempts)
                 if log_cb:
                     log_cb(f"Aguardando {wait_s}s antes da próxima tentativa…")
-                time.sleep(wait_s)
+                _sleep_cancelable(wait_s, cancel_cb=cancel_cb)
+                continue
+            break
 
     assert last_exc is not None
     raise last_exc
@@ -337,13 +559,75 @@ class PlaywrightFlowDriver:
             self._thread.join(timeout=5)
         self._thread = None
 
+    def _smooth_move(self, x: float, y: float) -> None:
+        """Move o cursor suavemente em múltiplos passos com pausa natural (anti-block)."""
+        assert self._page is not None
+        p = self._page
+        tx = float(x) + random.uniform(-1.5, 1.5)
+        ty = float(y) + random.uniform(-1.5, 1.5)
+        p.mouse.move(tx, ty, steps=random.randint(12, 22))
+        p.wait_for_timeout(random.randint(90, 180))
+
+    def _smooth_click(self, x: float, y: float) -> None:
+        """Move o mouse suavemente até `(x, y)` e realiza clique humano cadenciado."""
+        assert self._page is not None
+        p = self._page
+        self._smooth_move(x, y)
+        p.mouse.down()
+        p.wait_for_timeout(random.randint(45, 110))
+        p.mouse.up()
+        p.wait_for_timeout(random.randint(140, 260))
+
+    def _enter_flow_from_landing(self) -> bool:
+        """Se cair na landing pública do flow.google.com, clica em 'Crie com o Google Flow'."""
+        assert self._page is not None
+        p = self._page
+        landing_sels = (
+            'button:has-text("Crie com o Google Flow")',
+            'a:has-text("Crie com o Google Flow")',
+            'button:has-text("Create with Google Flow")',
+            'a:has-text("Create with Google Flow")',
+            'button:has-text("Criar com o Flow")',
+            'a:has-text("Create with Flow")',
+        )
+        for sel in landing_sels:
+            loc = p.locator(sel).first
+            try:
+                if loc.count() > 0 and loc.is_visible():
+                    box = loc.bounding_box()
+                    if box:
+                        self._smooth_click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                    else:
+                        loc.click()
+                    p.wait_for_timeout(2500)
+                    return True
+            except Exception:
+                continue
+        return False
+
     def open_flow(self) -> None:
         def _go() -> None:
             self._ensure_open_impl()
             assert self._page is not None
             self._page.goto(self.flow_url, wait_until="domcontentloaded", timeout=45000)
+            self._page.wait_for_timeout(1500)
+            self._enter_flow_from_landing()
 
         self._call(_go)
+
+    def reload_page(self) -> None:
+        """Recarrega a página atual do Flow limpando cache de anexos/configurações."""
+        def _rel() -> None:
+            self._ensure_open_impl()
+            assert self._page is not None
+            self._pinned_identity = None
+            self._pinned_url = ""
+            self._settings_sig = None
+            self._settings_url = ""
+            self._page.reload(wait_until="domcontentloaded", timeout=45000)
+            self._page.wait_for_timeout(2000)
+
+        self._call(_rel)
 
     def check_session(self) -> tuple[bool, str]:
         def _chk() -> tuple[bool, str]:
@@ -352,16 +636,19 @@ class PlaywrightFlowDriver:
             if not self._page.url or self._page.url == "about:blank":
                 self._page.goto(self.flow_url, wait_until="domcontentloaded", timeout=45000)
                 self._page.wait_for_timeout(1500)
+                self._enter_flow_from_landing()
             body = ""
             try:
                 body = self._page.inner_text("body")[:2500]
             except Exception:
                 pass
             msg, kind = detect_flow_blocker(self._page.url, body)
-            if kind == "auth":
-                return False, msg or "Login pendente no Google."
+            if kind in ("auth", "captcha"):
+                return False, msg or "Login/verificação manual pendente no Google Flow."
             if kind == "credits":
                 return False, msg or "Sem créditos no Google Flow."
+            if kind == "unusual_activity":
+                return False, msg or "Atividade incomum no Google Flow — aguarde alguns minutos."
             if "flow" in (self._page.url or "").lower() or "labs.google" in (self._page.url or "").lower():
                 has_box = self._find_prompt_box() is not None
                 if has_box:
@@ -427,6 +714,7 @@ class PlaywrightFlowDriver:
         resolution: str = "1k",
         thinking_level: str = "Baixo",
         batch_count: int = 4,
+        prefer_2k_download: bool = True,
         identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
@@ -442,6 +730,7 @@ class PlaywrightFlowDriver:
                 resolution=resolution,
                 thinking_level=thinking_level,
                 batch_count=batch_count,
+                prefer_2k_download=prefer_2k_download,
                 identity_count=identity_count,
                 status_cb=status_cb,
                 cancel_cb=cancel_cb,
@@ -456,8 +745,12 @@ class PlaywrightFlowDriver:
         except Exception:
             pass
         msg, kind = detect_flow_blocker(self._page.url, body)
-        if kind in ("auth", "credits"):
+        if kind in ("auth", "captcha", "credits"):
             raise FlowBlockerDetected(msg or "Bloqueio na conta do Google Flow.")
+        if kind == "unusual_activity":
+            raise FlowUnusualActivity(msg or "Atividade incomum no Google Flow.")
+        if kind == "model_limit":
+            raise FlowModelLimitReached(msg or "Limite do modelo atingido no Google Flow.")
         if kind == "policy":
             raise FlowGenerationRefused(msg or "Geração recusada pelo filtro do Google Flow.")
 
@@ -567,7 +860,7 @@ class PlaywrightFlowDriver:
                         if btn.count() > 0 and btn.is_visible() and btn.is_enabled():
                             box = btn.bounding_box()
                             if box:
-                                p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                                self._smooth_click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                             else:
                                 btn.click()
                             p.wait_for_timeout(1200)
@@ -649,15 +942,15 @@ class PlaywrightFlowDriver:
             to_upload = list(ingredients[identity_count:])
             if status_cb and to_upload:
                 status_cb(
-                    f"Folha + 3x4 já fixadas no Flow — subindo apenas a referência {Path(to_upload[0]).name}…"
+                    f"Folha (+3x4) já fixadas no Flow — subindo apenas a referência {Path(to_upload[0]).name}…"
                 )
         else:
-            # 1º item do lote (ou mudou de modelo/projeto): sobe Folha + 3x4 + Referência 1 de uma vez!
+            # 1º item do lote (ou mudou de modelo/projeto): sobe Folha (+3x4) + Referência 1 de uma vez!
             self._remove_composer_chips(keep_first=0)
             p.wait_for_timeout(500)
             to_upload = list(ingredients)
             if status_cb:
-                status_cb(f"1º envio do lote: subindo Folha + 3x4 + referência de uma vez ({len(to_upload)} arquivos)…")
+                status_cb(f"1º envio do lote: subindo Folha + referência de uma vez ({len(to_upload)} arquivos)…")
 
         if not to_upload:
             return
@@ -746,7 +1039,7 @@ class PlaywrightFlowDriver:
                             try:
                                 with p.expect_file_chooser(timeout=3000) as fc_info:
                                     if box:
-                                        p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                                        self._smooth_click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                                     else:
                                         btn.click()
                                 fc = fc_info.value
@@ -891,6 +1184,115 @@ class PlaywrightFlowDriver:
                 continue
         return out
 
+    def _try_download_2k_individual(
+        self,
+        frame,
+        src: str,
+        out_dir: Path,
+        ref_stem: str,
+        ts: str,
+        idx: int,
+        *,
+        status_cb: Callable[[str], None] | None = None,
+    ) -> str | None:
+        """Tenta baixar a imagem individual em 2K via hover -> botão Download -> opção 2K no Flow."""
+        assert self._page is not None
+        p = self._page
+        try:
+            rect = frame.evaluate(
+                """(targetSrc) => {
+                    for (const img of document.querySelectorAll('img')) {
+                        const s = img.currentSrc || img.src || '';
+                        if (s === targetSrc) {
+                            const r = img.getBoundingClientRect();
+                            if (r.width > 80 && r.height > 80) {
+                                return { x: r.left, y: r.top, w: r.width, h: r.height };
+                            }
+                        }
+                    }
+                    return null;
+                }""",
+                src,
+            )
+            if not rect:
+                return None
+
+            # Hover suave sobre o card para revelar os botões de ação da imagem
+            self._smooth_move(rect["x"] + rect["w"] / 2, rect["y"] + rect["h"] / 2)
+            p.wait_for_timeout(450)
+
+            # Procura botão Download / Baixar próximo à área do card
+            dl_btn_xy = frame.evaluate(
+                """(box) => {
+                    const pad = 40;
+                    for (const b of document.querySelectorAll('button, [role="button"]')) {
+                        const r = b.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) continue;
+                        if (r.right < box.x - pad || r.left > box.x + box.w + pad) continue;
+                        if (r.bottom < box.y - pad || r.top > box.y + box.h + pad) continue;
+                        const txt = (b.innerText || '').trim().toLowerCase();
+                        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                        if (txt.includes('download') || txt.includes('baixar') || aria.includes('download') || aria.includes('baixar')) {
+                            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+                        }
+                    }
+                    return null;
+                }""",
+                rect,
+            )
+            if not dl_btn_xy:
+                return None
+
+            # Clica no botão de download: pode baixar direto OU abrir menu com opção 2K
+            try:
+                with p.expect_download(timeout=4500) as direct_dl:
+                    self._smooth_click(dl_btn_xy["x"], dl_btn_xy["y"])
+                dl = direct_dl.value
+            except Exception:
+                # Menu aberto: seleciona explicitamente a opção 2K ("2K", "Aprimorar para 2K", "Upscale to 2K")
+                p.wait_for_timeout(400)
+                opt_2k_sels = (
+                    '[role="menuitem"]:has-text("2K")',
+                    '[role="menuitem"]:has-text("2k")',
+                    'button:has-text("2K")',
+                    'button:has-text("2k")',
+                    'li:has-text("2K")',
+                    '[role="option"]:has-text("2K")',
+                )
+                dl = None
+                for sel in opt_2k_sels:
+                    loc = frame.locator(sel).last
+                    try:
+                        if loc.count() > 0 and loc.is_visible() and loc.is_enabled():
+                            if status_cb:
+                                status_cb(f"Aprimorando imagem {idx} para 2K no Flow…")
+                            box2k = loc.bounding_box()
+                            with p.expect_download(timeout=45000) as dl_2k:
+                                if box2k:
+                                    self._smooth_click(box2k["x"] + box2k["width"] / 2, box2k["y"] + box2k["height"] / 2)
+                                else:
+                                    loc.click()
+                            dl = dl_2k.value
+                            break
+                    except Exception:
+                        continue
+                if dl is None:
+                    try:
+                        p.keyboard.press("Escape")
+                    except Exception:
+                        pass
+                    return None
+
+            ext = Path(dl.suggested_filename or "").suffix or ".png"
+            dst = out_dir / f"flow_{ref_stem}_{ts}_{idx}_2k{ext}"
+            tmp = dst.with_suffix(dst.suffix + ".tmp")
+            dl.save_as(str(tmp))
+            os.replace(tmp, dst)
+            p.wait_for_timeout(random.randint(450, 850))
+            return str(dst)
+        except Exception:
+            return None
+
     def _download_generated_media(
         self,
         new_items: list[tuple[object, str]],
@@ -898,6 +1300,8 @@ class PlaywrightFlowDriver:
         ref_stem: str,
         mode: str,
         max_files: int = 4,
+        prefer_2k: bool = True,
+        status_cb: Callable[[str], None] | None = None,
     ) -> list[str]:
         assert self._page is not None
         p = self._page
@@ -906,8 +1310,17 @@ class PlaywrightFlowDriver:
         saved: list[str] = []
         limit = max(1, int(max_files))
 
-        # 1) Baixa diretamente cada nova mídia via fetch() no frame autenticado (preserva cookies/blob)
         for idx, (frame, src) in enumerate(new_items[:limit], 1):
+            # 1) Preferência SOP: download individual em 2K (com fallback automático para fetch)
+            if prefer_2k and mode == "image":
+                path_2k = self._try_download_2k_individual(
+                    frame, src, out_dir, ref_stem, ts, idx, status_cb=status_cb
+                )
+                if path_2k:
+                    saved.append(path_2k)
+                    continue
+
+            # 2) Fallback direto via fetch() no frame autenticado (preserva cookies/blob)
             try:
                 b64_data = frame.evaluate(
                     """async (url) => {
@@ -948,7 +1361,7 @@ class PlaywrightFlowDriver:
         if saved:
             return saved
 
-        # 2) Fallback: botão nativo Download/Baixar do Flow
+        # 3) Último fallback: botão nativo Download/Baixar do Flow
         for frame in p.frames:
             for sel in (
                 'button[aria-label*="Download" i]',
@@ -999,7 +1412,7 @@ class PlaywrightFlowDriver:
                             continue
                         box = loc.bounding_box()
                         if box:
-                            p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                            self._smooth_click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                         else:
                             loc.click()
                         p.wait_for_timeout(320)
@@ -1232,6 +1645,7 @@ class PlaywrightFlowDriver:
         resolution: str = "1k",
         thinking_level: str = "Baixo",
         batch_count: int = 4,
+        prefer_2k_download: bool = True,
         identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
@@ -1251,15 +1665,26 @@ class PlaywrightFlowDriver:
             p.wait_for_timeout(2000)
 
         self._check_blockers_on_page()
+        self._enter_flow_from_landing()
+        self._check_blockers_on_page()
 
-        # Se estiver na home sem caixa de prompt, clica em New project / Novo projeto
+        # Se estiver na home sem caixa de prompt, clica suavemente em Novo projeto / New project
         prompt_box = self._find_prompt_box()
         if prompt_box is None:
-            for sel in ('button:has-text("New project")', 'button:has-text("Novo projeto")', 'a:has-text("New project")'):
+            for sel in (
+                'button:has-text("Novo projeto")',
+                'button:has-text("New project")',
+                'a:has-text("Novo projeto")',
+                'a:has-text("New project")',
+            ):
                 btn = p.locator(sel).first
                 try:
                     if btn.count() > 0 and btn.is_visible():
-                        btn.click()
+                        b_rect = btn.bounding_box()
+                        if b_rect:
+                            self._smooth_click(b_rect["x"] + b_rect["width"] / 2, b_rect["y"] + b_rect["height"] / 2)
+                        else:
+                            btn.click()
                         p.wait_for_timeout(2500)
                         break
                 except Exception:
@@ -1282,7 +1707,7 @@ class PlaywrightFlowDriver:
             status_cb=status_cb,
         )
 
-        # 1) Sobe Folha + 3x4 + Ref 1 de uma vez no 1º item; nos seguintes reaproveita Folha + 3x4 e troca só a Ref
+        # 1) Sobe Folha (+3x4 opcional) + Ref 1 de uma vez no 1º item; nos seguintes reaproveita Folha e troca só a Ref
         self._upload_ingredients(ingredients, identity_count=identity_count, status_cb=status_cb)
 
         if cancel_cb and cancel_cb():
@@ -1296,7 +1721,7 @@ class PlaywrightFlowDriver:
             raise RuntimeError("Caixa de prompt desapareceu após anexar ingredientes.")
         box_rect = prompt_box.bounding_box()
         if box_rect:
-            p.mouse.click(box_rect["x"] + box_rect["width"] / 2, box_rect["y"] + box_rect["height"] / 2)
+            self._smooth_click(box_rect["x"] + box_rect["width"] / 2, box_rect["y"] + box_rect["height"] / 2)
         else:
             prompt_box.click()
         p.wait_for_timeout(300)
@@ -1325,7 +1750,7 @@ class PlaywrightFlowDriver:
         # 3) Tira snapshot de TODAS as mídias existentes DEPOIS do upload (evita baixar miniatura do anexo!)
         before_srcs = self._snapshot_media_srcs()
 
-        # 4) Clica no botão real Criar/Gerar (`arrow_forward`) com clique real de mouse (CDP)
+        # 4) Clica no botão real Criar/Gerar (`arrow_forward`) com movimento suave de mouse (anti-block)
         btn_box = self._find_create_button_box()
         if btn_box is None:
             raise RuntimeError(
@@ -1334,10 +1759,10 @@ class PlaywrightFlowDriver:
             )
         if status_cb:
             status_cb(
-                f"Disparando geração (x{batch_count}, clique em x={int(btn_box['x'] + btn_box['width']/2)}, "
-                f"y={int(btn_box['y'] + btn_box['height']/2)})…"
+                f"Disparando geração ({model_name} • x{batch_count}, clique suave em "
+                f"x={int(btn_box['x'] + btn_box['width']/2)}, y={int(btn_box['y'] + btn_box['height']/2)})…"
             )
-        p.mouse.click(btn_box["x"] + btn_box["width"] / 2, btn_box["y"] + btn_box["height"] / 2)
+        self._smooth_click(btn_box["x"] + btn_box["width"] / 2, btn_box["y"] + btn_box["height"] / 2)
 
         # Espera inicial para o Flow iniciar o job antes do polling
         p.wait_for_timeout(5000)
@@ -1376,10 +1801,17 @@ class PlaywrightFlowDriver:
             )
 
         if status_cb:
-            status_cb(f"Baixando {min(len(stable_candidate), expected)} resultado(s) gerado(s)…")
+            dl_tag = "em 2K individual" if (prefer_2k_download and mode == "image") else ""
+            status_cb(f"Baixando {min(len(stable_candidate), expected)} resultado(s) {dl_tag}…")
         ref_stem = Path(ingredients[-1]).stem
         saved = self._download_generated_media(
-            stable_candidate, Path(out_dir), ref_stem, mode, max_files=expected
+            stable_candidate,
+            Path(out_dir),
+            ref_stem,
+            mode,
+            max_files=expected,
+            prefer_2k=prefer_2k_download,
+            status_cb=status_cb,
         )
         if not saved:
             raise RuntimeError("Geração concluída na tela, mas não foi possível baixar o arquivo.")

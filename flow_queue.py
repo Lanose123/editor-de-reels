@@ -19,10 +19,49 @@ VALID_FLOW_MODES = ("image", "video")
 VALID_ASPECT_RATIOS = ("9:16", "3:4", "1:1", "16:9")
 
 DEFAULT_FLOW_PROMPT = (
-    "Use the character identity, face, hair, and body features from the character sheet and 3x4 portrait. "
-    "Recreate the exact pose, camera framing, outfit style, lighting, and background environment of the reference image. "
-    "Photorealistic candid smartphone photography, natural skin texture, coherent lighting, no artifacts."
+    "Candid vertical 9:16 smartphone photo of the exact same woman from the attached reference sheet. "
+    "Recreate the exact framing, pose, outfit style, lighting, and background environment of the reference image. "
+    "Body kept exactly as in the reference, never slimmed down. "
+    "Raw smartphone photo quality, real skin texture with pores, no studio look, no plastic skin, "
+    "no beauty filter, no text, no watermark. Never change her face, hair color or body. "
+    "No extra people, no distorted hands."
 )
+
+# Variações progressivas (1 detalhe mínimo da vestimenta por vez) em recusa de política no Flow
+POLICY_WARDROBE_TWEAKS: tuple[str, ...] = (
+    "Adjust only the neckline slightly higher for a casual everyday fit, keeping the exact same woman, pose, and scene.",
+    "Use a relaxed casual cotton top with slightly fuller coverage, keeping the exact same face, hair, body, and setting.",
+    "Add a light open casual cardigan or overshirt over the outfit, keeping the exact same woman, pose, and lighting.",
+    "Keep a natural everyday modest casual streetwear version of the outfit, raw smartphone photo, same woman and scene.",
+)
+
+
+def build_identity_prompt(base_prompt: str, identity_anchor: str = "") -> str:
+    """Injeta a âncora física da modelo no prompt sem duplicar se já estiver presente."""
+    prompt = (base_prompt or DEFAULT_FLOW_PROMPT).strip()
+    anchor = " ".join((identity_anchor or "").split()).strip().rstrip(".")
+    if not anchor:
+        return prompt
+    if anchor.lower() in prompt.lower():
+        return prompt
+    marker = "attached reference sheet."
+    idx = prompt.lower().find(marker)
+    if idx >= 0:
+        pos = idx + len(marker)
+        return f"{prompt[:pos]} {anchor}.{prompt[pos:]}"
+    return f"{anchor}. {prompt}"
+
+
+def apply_policy_tweak(base_prompt: str, attempt_index: int) -> str:
+    """Aplica ajuste mínimo de vestimenta nas tentativas 2..5 após recusa por política."""
+    prompt = (base_prompt or DEFAULT_FLOW_PROMPT).strip()
+    if attempt_index <= 1:
+        return prompt
+    tweak_idx = min(attempt_index - 2, len(POLICY_WARDROBE_TWEAKS) - 1)
+    tweak = POLICY_WARDROBE_TWEAKS[tweak_idx]
+    if tweak.lower() in prompt.lower():
+        return prompt
+    return f"{prompt} {tweak}"
 
 
 @dataclass
@@ -41,7 +80,7 @@ class FlowJobItem:
     error_log: str = ""
 
 
-VALID_FLOW_MODELS = ("Nano Banana 3", "Nano Banana 2", "Imagen 4", "Veo 3.1")
+VALID_FLOW_MODELS = ("Nano Banana 3", "Nano Banana 2.1", "Nano Banana 2", "Imagen 4", "Veo 3.1")
 VALID_FLOW_RESOLUTIONS = ("1k", "2k")
 VALID_THINKING_LEVELS = ("Baixo", "Médio", "Alto")
 VALID_BATCH_COUNTS = (1, 2, 3, 4)
@@ -53,16 +92,21 @@ class FlowConfig:
     mode: str = "image"
     aspect_ratio: str = "9:16"
     model_name: str = "Nano Banana 3"
+    fallback_model_name: str = "Nano Banana 2.1"
     resolution: str = "1k"
     thinking_level: str = "Baixo"
     batch_count: int = 4
+    include_3x4: bool = True
+    prefer_2k_download: bool = True
+    policy_max_retries: int = 5
+    unusual_activity_wait_seconds: int = 300
     delay_min_seconds: int = 15
     delay_max_seconds: int = 35
     max_retries: int = 2
     pause_on_auth_or_credits: bool = True
     auto_attach_to_profile: bool = True
     output_dir: str = ""
-    flow_url: str = "https://labs.google/fx/tools/flow"
+    flow_url: str = "https://flow.google.com/"
 
 
 class FlowQueue:
@@ -250,6 +294,8 @@ class FlowQueue:
             cfg.aspect_ratio = "9:16"
         if not str(cfg.model_name or "").strip():
             cfg.model_name = "Nano Banana 3"
+        if not str(cfg.fallback_model_name or "").strip():
+            cfg.fallback_model_name = "Nano Banana 2.1"
         if cfg.resolution not in VALID_FLOW_RESOLUTIONS:
             cfg.resolution = "1k"
         if cfg.thinking_level not in VALID_THINKING_LEVELS:
@@ -259,6 +305,18 @@ class FlowQueue:
         except Exception:
             bc = 4
         cfg.batch_count = bc if bc in VALID_BATCH_COUNTS else 4
+        cfg.include_3x4 = bool(cfg.include_3x4)
+        cfg.prefer_2k_download = bool(cfg.prefer_2k_download)
+        try:
+            cfg.policy_max_retries = max(1, min(10, int(cfg.policy_max_retries)))
+        except Exception:
+            cfg.policy_max_retries = 5
+        try:
+            cfg.unusual_activity_wait_seconds = max(30, min(1800, int(cfg.unusual_activity_wait_seconds)))
+        except Exception:
+            cfg.unusual_activity_wait_seconds = 300
+        if not str(cfg.flow_url or "").strip():
+            cfg.flow_url = "https://flow.google.com/"
 
         item_fields = set(FlowJobItem.__dataclass_fields__.keys())
         items: list[FlowJobItem] = []
@@ -275,3 +333,78 @@ class FlowQueue:
                 clean["output_paths"] = []
             items.append(FlowJobItem(**clean))
         return cls(items=items, config=cfg)
+
+
+_FAILURES_LOCK = threading.RLock()
+
+
+def record_flow_failure(
+    path: str | Path,
+    *,
+    model_id: str,
+    ref_image: str,
+    prompt: str,
+    reason: str,
+    attempts: int = 1,
+    status: str = "FALHADO NO FLOW",
+) -> Path:
+    """Registra item bloqueado/falhado no Flow em JSON atômico da modelo (`.tmp` + `os.replace`)."""
+    p = Path(path)
+    with _FAILURES_LOCK:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        existing: list[dict] = []
+        if p.exists():
+            try:
+                loaded = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    existing = loaded
+                elif isinstance(loaded, dict) and isinstance(loaded.get("falhas"), list):
+                    existing = loaded["falhas"]
+            except Exception:
+                existing = []
+        existing.append(
+            {
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "modelo": model_id,
+                "status": status,
+                "ref_image": str(ref_image),
+                "ref_name": Path(ref_image).name if ref_image else "",
+                "attempts": int(attempts),
+                "reason": str(reason),
+                "prompt": str(prompt),
+            }
+        )
+        payload = {"versao": 1, "modelo": model_id, "falhas": existing}
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+    return p
+
+
+def append_prompt_kit(
+    out_dir: str | Path,
+    *,
+    model_name: str,
+    ref_image: str,
+    prompt: str,
+    output_paths: list[str],
+    flow_model: str = "Nano Banana 3",
+) -> Path:
+    """Mantém `prompts_kit.txt` na pasta do kit com os prompts e arquivos gerados (escrita atômica)."""
+    d = Path(out_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    kit_file = d / "prompts_kit.txt"
+    with _FAILURES_LOCK:
+        prev = kit_file.read_text(encoding="utf-8") if kit_file.exists() else ""
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        files_block = "\n".join(f"  - {Path(fp).name}" for fp in output_paths)
+        entry = (
+            f"=== [{ts}] Modelo: {model_name or 'N/A'} | Flow: {flow_model} ===\n"
+            f"Referência: {Path(ref_image).name if ref_image else 'N/A'}\n"
+            f"Arquivos ({len(output_paths)}):\n{files_block}\n"
+            f"Prompt:\n{prompt.strip()}\n\n"
+        )
+        tmp = kit_file.with_suffix(".txt.tmp")
+        tmp.write_text(prev + entry, encoding="utf-8")
+        os.replace(tmp, kit_file)
+    return kit_file

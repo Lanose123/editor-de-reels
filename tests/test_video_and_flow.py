@@ -303,6 +303,159 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
                     )
                 self.assertEqual(drv_blk.calls, 1)
 
+    def test_flow_sop_resilience_identity_policy_fallback_and_kit(self) -> None:
+        import flow_browser
+
+        # 1) Verificação de humano / CAPTCHA -> para imediatamente ("captcha")
+        msg_cap, k_cap = flow_browser.detect_flow_blocker(
+            "https://flow.google.com/", "Verificação de humano: marque não sou um robô"
+        )
+        self.assertEqual(k_cap, "captcha")
+        self.assertTrue(bool(msg_cap))
+
+        # 2) Atividade incomum -> tipo separado para cooldown sem rajada
+        msg_un, k_un = flow_browser.detect_flow_blocker(
+            "https://flow.google.com/", "Detectamos atividade incomum na sua conta"
+        )
+        self.assertEqual(k_un, "unusual_activity")
+        self.assertTrue(bool(msg_un))
+
+        # 3) Limite de modelo -> permite fallback para Nano Banana 2.1
+        msg_lim, k_lim = flow_browser.detect_flow_blocker(
+            "https://flow.google.com/", "Daily limit reached for this model"
+        )
+        self.assertEqual(k_lim, "model_limit")
+        self.assertTrue(bool(msg_lim))
+
+        # 4) Prompt com âncora de identidade (sem duplicar) + ajustes de política 2..5
+        anchor = "honey-blonde long wavy hair, blue eyes, light freckles, no tattoos"
+        built = flow_queue.build_identity_prompt(flow_queue.DEFAULT_FLOW_PROMPT, anchor)
+        self.assertIn(anchor, built)
+        self.assertEqual(flow_queue.build_identity_prompt(built, anchor), built)
+        tweaked = flow_queue.apply_policy_tweak(built, 2)
+        self.assertNotEqual(tweaked, built)
+        self.assertIn("neckline", tweaked)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sheet = base / "folha-1.png"
+            p34 = base / "folha-2-3x4.png"
+            ref = base / "cena.jpg"
+            for f in (sheet, p34, ref):
+                f.write_bytes(b"IMG")
+
+            # Sem folha -> proibido gerar
+            with self.assertRaises(ValueError):
+                flow_browser.collect_ingredients("", str(p34), str(ref), include_3x4=True, require_sheet=True)
+
+            # Com folha e include_3x4=False -> sobe apenas [Folha, Ref]
+            ings_no34 = flow_browser.collect_ingredients(str(sheet), str(p34), str(ref), include_3x4=False)
+            self.assertEqual(ings_no34, [str(sheet), str(ref)])
+
+            # identity_prompt salvo e recarregado em ModelProfile
+            prof = profiles.create_profile("Roberta", base_dir=base)
+            prof.identity_prompt = anchor
+            profiles.save_profile(prof, base_dir=base)
+            reloaded = profiles.load_profile(prof.id, base_dir=base)
+            self.assertEqual(reloaded.identity_prompt, anchor)
+
+            # Fallback Nano Banana 3 -> Nano Banana 2.1 + gravação de prompts_kit.txt
+            class _FallbackDriver:
+                def __init__(self):
+                    self.models_seen = []
+                    self.prompts_seen = []
+
+                def generate_item(self, ingredients, prompt, out_dir, **kwargs):
+                    self.models_seen.append(kwargs.get("model_name"))
+                    self.prompts_seen.append(prompt)
+                    if kwargs.get("model_name") == "Nano Banana 3":
+                        raise flow_browser.FlowModelLimitReached("Limite diário atingido")
+                    out_f = Path(out_dir) / "flow_cena_1_2k.png"
+                    out_f.parent.mkdir(parents=True, exist_ok=True)
+                    out_f.write_bytes(b"PNG")
+                    return [str(out_f)]
+
+            cfg = flow_queue.FlowConfig()
+            item = flow_queue.FlowJobItem(ref_image=str(ref), prompt=flow_queue.DEFAULT_FLOW_PROMPT)
+            drv_fb = _FallbackDriver()
+            outs = flow_browser.generate_with_retries(
+                drv_fb,
+                item,
+                cfg,
+                sheet_photo=str(sheet),
+                portrait_3x4=str(p34),
+                out_dir=base / "kit",
+                identity_anchor=anchor,
+                model_label="Roberta",
+            )
+            self.assertEqual(drv_fb.models_seen, ["Nano Banana 3", "Nano Banana 2.1"])
+            self.assertIn(anchor, drv_fb.prompts_seen[0])
+            self.assertEqual(len(outs), 1)
+            kit_txt = (base / "kit" / "prompts_kit.txt").read_text(encoding="utf-8")
+            self.assertIn("Nano Banana 2.1", kit_txt)
+            self.assertIn("Roberta", kit_txt)
+
+            # Recusa por política: tenta 5x ajustando 1 detalhe mínimo e grava FALHADO NO FLOW no JSON
+            class _AlwaysRefusedDriver:
+                def __init__(self):
+                    self.prompts = []
+
+                def generate_item(self, ingredients, prompt, out_dir, **kwargs):
+                    self.prompts.append(prompt)
+                    raise flow_browser.FlowGenerationRefused("policy violation")
+
+            drv_pol = _AlwaysRefusedDriver()
+            fail_json = prof.get_flow_failures_path(base_dir=base)
+            with mock.patch("time.sleep"):
+                with self.assertRaises(flow_browser.FlowGenerationRefused) as ctx:
+                    flow_browser.generate_with_retries(
+                        drv_pol,
+                        item,
+                        cfg,
+                        sheet_photo=str(sheet),
+                        portrait_3x4=str(p34),
+                        out_dir=base / "kit",
+                        identity_anchor=anchor,
+                        model_label="Roberta",
+                        failures_json_path=fail_json,
+                    )
+            self.assertIn("FALHADO NO FLOW", str(ctx.exception))
+            self.assertEqual(len(drv_pol.prompts), 5)
+            self.assertEqual(len(set(drv_pol.prompts)), 5)
+            fail_data = json.loads(fail_json.read_text(encoding="utf-8"))
+            self.assertEqual(fail_data["falhas"][0]["status"], "FALHADO NO FLOW")
+            self.assertEqual(fail_data["falhas"][0]["attempts"], 5)
+
+            # Atividade incomum -> recarrega página, aguarda cooldown (mocked) e recupera
+            class _UnusualOnceDriver:
+                def __init__(self):
+                    self.calls = 0
+                    self.reloaded = 0
+
+                def reload_page(self):
+                    self.reloaded += 1
+
+                def generate_item(self, ingredients, prompt, out_dir, **kwargs):
+                    self.calls += 1
+                    if self.calls == 1:
+                        raise flow_browser.FlowUnusualActivity("Atividade incomum")
+                    return [str(base / "ok.png")]
+
+            drv_un = _UnusualOnceDriver()
+            with mock.patch("time.sleep"):
+                outs_un = flow_browser.generate_with_retries(
+                    drv_un,
+                    item,
+                    cfg,
+                    sheet_photo=str(sheet),
+                    portrait_3x4=str(p34),
+                    out_dir=base / "kit",
+                    write_prompt_kit=False,
+                )
+            self.assertEqual(drv_un.reloaded, 1)
+            self.assertEqual(drv_un.calls, 2)
+            self.assertEqual(len(outs_un), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

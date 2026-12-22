@@ -61,6 +61,7 @@ class ModelProfile:
     default_text_style: dict = field(default_factory=dict)
     sheet_photo: str = ""
     portrait_3x4: str = ""
+    identity_prompt: str = ""
 
     @property
     def folder(self) -> Path:
@@ -75,6 +76,9 @@ class ModelProfile:
 
     def get_flow_session_dir(self, base_dir: Path = PERFIS_DIR) -> Path:
         return base_dir / self.id / "flow_browser"
+
+    def get_flow_failures_path(self, base_dir: Path = PERFIS_DIR) -> Path:
+        return base_dir / self.id / "flow_falhas.json"
 
 
 def list_profiles(base_dir: Path = PERFIS_DIR) -> list[ModelProfile]:
@@ -122,6 +126,7 @@ def load_profile(profile_id: str, base_dir: Path = PERFIS_DIR) -> ModelProfile:
         default_text_style=dict(data.get("default_text_style", {})),
         sheet_photo=str(data.get("sheet_photo", "")),
         portrait_3x4=str(data.get("portrait_3x4", "")),
+        identity_prompt=str(data.get("identity_prompt", "")),
     )
 
 
