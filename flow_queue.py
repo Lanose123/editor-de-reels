@@ -41,11 +41,21 @@ class FlowJobItem:
     error_log: str = ""
 
 
+VALID_FLOW_MODELS = ("Nano Banana 3", "Nano Banana 2", "Imagen 4", "Veo 3.1")
+VALID_FLOW_RESOLUTIONS = ("1k", "2k")
+VALID_THINKING_LEVELS = ("Baixo", "Médio", "Alto")
+VALID_BATCH_COUNTS = (1, 2, 3, 4)
+
+
 @dataclass
 class FlowConfig:
     default_prompt: str = DEFAULT_FLOW_PROMPT
     mode: str = "image"
     aspect_ratio: str = "9:16"
+    model_name: str = "Nano Banana 3"
+    resolution: str = "1k"
+    thinking_level: str = "Baixo"
+    batch_count: int = 4
     delay_min_seconds: int = 15
     delay_max_seconds: int = 35
     max_retries: int = 2
@@ -232,7 +242,23 @@ class FlowQueue:
         data = json.loads(p.read_text(encoding="utf-8"))
         cfg_raw = data.get("config") or {}
         cfg_fields = set(FlowConfig.__dataclass_fields__.keys())
-        cfg = FlowConfig(**{k: v for k, v in cfg_raw.items() if k in cfg_fields})
+        clean_cfg = {k: v for k, v in cfg_raw.items() if k in cfg_fields and v is not None}
+        cfg = FlowConfig(**clean_cfg)
+        if cfg.mode not in VALID_FLOW_MODES:
+            cfg.mode = "image"
+        if cfg.aspect_ratio not in VALID_ASPECT_RATIOS:
+            cfg.aspect_ratio = "9:16"
+        if not str(cfg.model_name or "").strip():
+            cfg.model_name = "Nano Banana 3"
+        if cfg.resolution not in VALID_FLOW_RESOLUTIONS:
+            cfg.resolution = "1k"
+        if cfg.thinking_level not in VALID_THINKING_LEVELS:
+            cfg.thinking_level = "Baixo"
+        try:
+            bc = int(cfg.batch_count)
+        except Exception:
+            bc = 4
+        cfg.batch_count = bc if bc in VALID_BATCH_COUNTS else 4
 
         item_fields = set(FlowJobItem.__dataclass_fields__.keys())
         items: list[FlowJobItem] = []

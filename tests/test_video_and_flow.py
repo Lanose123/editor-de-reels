@@ -218,6 +218,14 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
         self.assertIsNone(msg_ok)
         self.assertEqual(k_ok, "")
 
+        # Rodapé "A geração vai usar 0 créditos" (Nano Banana 3 / 1k / Baixo / x4) NÃO pode disparar blocker
+        msg_zero, k_zero = flow_browser.detect_flow_blocker(
+            "https://labs.google/fx/tools/flow",
+            "Imagem Vídeo 9:16 Nano Banana 3 1k Baixo x4 A geração vai usar 0 créditos",
+        )
+        self.assertIsNone(msg_zero)
+        self.assertEqual(k_zero, "")
+
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             sheet = base / "folha.png"
@@ -237,9 +245,11 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
                     self.fail_times = fail_times
                     self.exc_cls = exc_cls
                     self.calls = 0
+                    self.last_kwargs = {}
 
                 def generate_item(self, ingredients, prompt, out_dir, **kwargs):
                     self.calls += 1
+                    self.last_kwargs = dict(kwargs)
                     if self.exc_cls is not None:
                         raise self.exc_cls("blocked")
                     if self.fail_times > 0:
@@ -248,9 +258,29 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
                     return [str(Path(out_dir) / "gerado.png")]
 
             cfg = flow_queue.FlowConfig(max_retries=2)
+            # Garante padrão fixo solicitado: Imagem | 9:16 | Nano Banana 3 | 1k | Baixo | x4
+            self.assertEqual(cfg.mode, "image")
+            self.assertEqual(cfg.aspect_ratio, "9:16")
+            self.assertEqual(cfg.model_name, "Nano Banana 3")
+            self.assertEqual(cfg.resolution, "1k")
+            self.assertEqual(cfg.thinking_level, "Baixo")
+            self.assertEqual(cfg.batch_count, 4)
+
+            # Garante retrocompatibilidade ao carregar flow_queue.json legado sem os campos novos
+            legacy_q = base / "legacy_flow_queue.json"
+            legacy_q.write_text(
+                json.dumps({"versao": 1, "config": {"mode": "image", "aspect_ratio": "9:16"}, "items": []}),
+                encoding="utf-8",
+            )
+            loaded_legacy = flow_queue.FlowQueue.load(legacy_q)
+            self.assertEqual(loaded_legacy.config.model_name, "Nano Banana 3")
+            self.assertEqual(loaded_legacy.config.resolution, "1k")
+            self.assertEqual(loaded_legacy.config.thinking_level, "Baixo")
+            self.assertEqual(loaded_legacy.config.batch_count, 4)
+
             item = flow_queue.FlowJobItem(ref_image=str(ref), prompt="Teste")
 
-            # Retry transitório recupera na 2ª tentativa
+            # Retry transitório recupera na 2ª tentativa e repassa todos os parâmetros do padrão Flow
             with mock.patch("time.sleep"):
                 drv_ok = _FakeFlowDriver(fail_times=1)
                 outs = flow_browser.generate_with_retries(
@@ -258,6 +288,12 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
                 )
                 self.assertEqual(drv_ok.calls, 2)
                 self.assertEqual(len(outs), 1)
+                self.assertEqual(drv_ok.last_kwargs["mode"], "image")
+                self.assertEqual(drv_ok.last_kwargs["aspect_ratio"], "9:16")
+                self.assertEqual(drv_ok.last_kwargs["model_name"], "Nano Banana 3")
+                self.assertEqual(drv_ok.last_kwargs["resolution"], "1k")
+                self.assertEqual(drv_ok.last_kwargs["thinking_level"], "Baixo")
+                self.assertEqual(drv_ok.last_kwargs["batch_count"], 4)
 
                 # Blocker de conta/créditos não faz retry
                 drv_blk = _FakeFlowDriver(exc_cls=flow_browser.FlowBlockerDetected)

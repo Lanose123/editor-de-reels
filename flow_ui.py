@@ -263,7 +263,49 @@ class FlowAutomationPage(QWidget):
             self.ar_combo.addItem(ar, ar)
         self.ar_combo.currentIndexChanged.connect(self._on_config_edited)
         ar_row.addWidget(self.ar_combo, 1)
+        b_def_cfg = QPushButton("↺ Padrão")
+        b_def_cfg.setToolTip(
+            "Restaurar padrão fixo do Google Flow: Imagem • 9:16 • Nano Banana 3 • 1k • Baixo • x4"
+        )
+        b_def_cfg.clicked.connect(self._reset_default_flow_settings)
+        ar_row.addWidget(b_def_cfg)
         rl.addLayout(ar_row)
+
+        mod_row = QHBoxLayout()
+        mod_row.addWidget(QLabel("Modelo:"))
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        for m_name in flow_queue.VALID_FLOW_MODELS:
+            self.model_combo.addItem(m_name, m_name)
+        self.model_combo.setCurrentText("Nano Banana 3")
+        self.model_combo.currentTextChanged.connect(self._on_config_edited)
+        mod_row.addWidget(self.model_combo, 1)
+        rl.addLayout(mod_row)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        self.res_combo = QComboBox()
+        self.res_combo.setToolTip("Resolução da geração no Google Flow")
+        for r_val in flow_queue.VALID_FLOW_RESOLUTIONS:
+            self.res_combo.addItem(r_val, r_val)
+        self.res_combo.currentIndexChanged.connect(self._on_config_edited)
+
+        self.think_combo = QComboBox()
+        self.think_combo.setToolTip("Nível de raciocínio no Google Flow")
+        for t_val in flow_queue.VALID_THINKING_LEVELS:
+            self.think_combo.addItem(t_val, t_val)
+        self.think_combo.currentIndexChanged.connect(self._on_config_edited)
+
+        self.count_combo = QComboBox()
+        self.count_combo.setToolTip("Quantidade de imagens por geração (x1 a x4)")
+        for cnt in reversed(flow_queue.VALID_BATCH_COUNTS):
+            self.count_combo.addItem(f"x{cnt}", cnt)
+        self.count_combo.currentIndexChanged.connect(self._on_config_edited)
+
+        preset_row.addWidget(self.res_combo, 1)
+        preset_row.addWidget(self.think_combo, 2)
+        preset_row.addWidget(self.count_combo, 1)
+        rl.addLayout(preset_row)
 
         del_row = QHBoxLayout()
         del_row.addWidget(QLabel("Intervalo (s):"))
@@ -647,6 +689,15 @@ class FlowAutomationPage(QWidget):
             cfg = self.queue.config
             self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(cfg.mode)))
             self.ar_combo.setCurrentIndex(max(0, self.ar_combo.findData(cfg.aspect_ratio)))
+            model_txt = (cfg.model_name or "Nano Banana 3").strip()
+            idx_m = self.model_combo.findText(model_txt)
+            if idx_m >= 0:
+                self.model_combo.setCurrentIndex(idx_m)
+            else:
+                self.model_combo.setCurrentText(model_txt)
+            self.res_combo.setCurrentIndex(max(0, self.res_combo.findData(cfg.resolution)))
+            self.think_combo.setCurrentIndex(max(0, self.think_combo.findData(cfg.thinking_level)))
+            self.count_combo.setCurrentIndex(max(0, self.count_combo.findData(int(cfg.batch_count))))
             self.min_delay_spin.setValue(max(3, int(cfg.delay_min_seconds)))
             self.max_delay_spin.setValue(max(5, int(cfg.delay_max_seconds)))
             self.cb_auto_attach.setChecked(bool(cfg.auto_attach_to_profile))
@@ -663,11 +714,27 @@ class FlowAutomationPage(QWidget):
         cfg = self.queue.config
         cfg.mode = self.mode_combo.currentData() or "image"
         cfg.aspect_ratio = self.ar_combo.currentData() or "9:16"
+        cfg.model_name = (self.model_combo.currentText() or "Nano Banana 3").strip() or "Nano Banana 3"
+        cfg.resolution = self.res_combo.currentData() or "1k"
+        cfg.thinking_level = self.think_combo.currentData() or "Baixo"
+        cfg.batch_count = int(self.count_combo.currentData() or 4)
         cfg.delay_min_seconds = int(self.min_delay_spin.value())
         cfg.delay_max_seconds = max(cfg.delay_min_seconds, int(self.max_delay_spin.value()))
         cfg.auto_attach_to_profile = self.cb_auto_attach.isChecked()
         cfg.output_dir = self.out_dir_edit.text().strip()
         self._autosave()
+
+    def _reset_default_flow_settings(self) -> None:
+        cfg = self.queue.config
+        cfg.mode = "image"
+        cfg.aspect_ratio = "9:16"
+        cfg.model_name = "Nano Banana 3"
+        cfg.resolution = "1k"
+        cfg.thinking_level = "Baixo"
+        cfg.batch_count = 4
+        self._sync_config_ui()
+        self._autosave()
+        self._log("Padrão Google Flow restaurado: Imagem • 9:16 • Nano Banana 3 • 1k • Baixo • x4.")
 
     def _pick_output_dir(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Pasta de saída", self.out_dir_edit.text())

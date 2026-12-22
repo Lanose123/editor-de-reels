@@ -74,6 +74,11 @@ class FlowDriver(Protocol):
         *,
         mode: str = "image",
         aspect_ratio: str = "9:16",
+        model_name: str = "Nano Banana 3",
+        resolution: str = "1k",
+        thinking_level: str = "Baixo",
+        batch_count: int = 4,
+        identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
     ) -> list[str]: ...
@@ -174,6 +179,10 @@ def generate_with_retries(
                 out_dir,
                 mode=item.mode or config.mode,
                 aspect_ratio=item.aspect_ratio or config.aspect_ratio,
+                model_name=config.model_name,
+                resolution=config.resolution,
+                thinking_level=config.thinking_level,
+                batch_count=config.batch_count,
                 identity_count=identity_count,
                 status_cb=status_cb,
                 cancel_cb=cancel_cb,
@@ -218,6 +227,8 @@ class PlaywrightFlowDriver:
         self._page = None
         self._pinned_identity: tuple[str, ...] | None = None
         self._pinned_url: str = ""
+        self._settings_sig: tuple | None = None
+        self._settings_url: str = ""
         self._cmd_q: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
 
@@ -317,6 +328,8 @@ class PlaywrightFlowDriver:
         self._pw = None
         self._pinned_identity = None
         self._pinned_url = ""
+        self._settings_sig = None
+        self._settings_url = ""
 
     def close(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -410,6 +423,10 @@ class PlaywrightFlowDriver:
         *,
         mode: str = "image",
         aspect_ratio: str = "9:16",
+        model_name: str = "Nano Banana 3",
+        resolution: str = "1k",
+        thinking_level: str = "Baixo",
+        batch_count: int = 4,
         identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
@@ -421,6 +438,10 @@ class PlaywrightFlowDriver:
                 out_dir,
                 mode=mode,
                 aspect_ratio=aspect_ratio,
+                model_name=model_name,
+                resolution=resolution,
+                thinking_level=thinking_level,
+                batch_count=batch_count,
                 identity_count=identity_count,
                 status_cb=status_cb,
                 cancel_cb=cancel_cb,
@@ -876,15 +897,17 @@ class PlaywrightFlowDriver:
         out_dir: Path,
         ref_stem: str,
         mode: str,
+        max_files: int = 4,
     ) -> list[str]:
         assert self._page is not None
         p = self._page
         out_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         saved: list[str] = []
+        limit = max(1, int(max_files))
 
         # 1) Baixa diretamente cada nova mídia via fetch() no frame autenticado (preserva cookies/blob)
-        for idx, (frame, src) in enumerate(new_items[:4], 1):
+        for idx, (frame, src) in enumerate(new_items[:limit], 1):
             try:
                 b64_data = frame.evaluate(
                     """async (url) => {
@@ -952,6 +975,251 @@ class PlaywrightFlowDriver:
 
         return saved
 
+    def _click_first_visible(
+        self,
+        selectors: tuple[str, ...],
+        *,
+        root: object | None = None,
+        prefer_last: bool = False,
+    ) -> bool:
+        assert self._page is not None
+        p = self._page
+        targets = [root] if root is not None else list(p.frames)
+        for scope in targets:
+            for sel in selectors:
+                try:
+                    base_loc = scope.locator(sel)
+                    cnt = base_loc.count()
+                    if cnt <= 0:
+                        continue
+                    order = range(cnt - 1, -1, -1) if prefer_last else range(cnt)
+                    for idx in order:
+                        loc = base_loc.nth(idx)
+                        if not (loc.is_visible() and loc.is_enabled()):
+                            continue
+                        box = loc.bounding_box()
+                        if box:
+                            p.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        else:
+                            loc.click()
+                        p.wait_for_timeout(320)
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    def _find_settings_popover(self) -> object | None:
+        """Localiza o container do popover de configurações aberto (Radix/MUI/dialog)."""
+        assert self._page is not None
+        popover_sels = (
+            '[data-radix-popper-content-wrapper]:has-text("Nível de raciocínio")',
+            '[data-radix-popper-content-wrapper]:has-text("Thinking")',
+            '[data-radix-popper-content-wrapper]:has-text("1k")',
+            '[data-radix-popper-content-wrapper]:has-text("x4")',
+            '[role="dialog"]:has-text("Nível de raciocínio")',
+            '[role="dialog"]:has-text("Thinking")',
+            '[role="dialog"]:has-text("1k")',
+            '[role="dialog"]:has-text("x4")',
+            '[role="menu"]:has-text("1k")',
+            '[role="menu"]:has-text("x4")',
+        )
+        for frame in self._page.frames:
+            for sel in popover_sels:
+                try:
+                    loc = frame.locator(sel).last
+                    if loc.count() > 0 and loc.is_visible():
+                        return loc
+                except Exception:
+                    continue
+        return None
+
+    def _popover_has_visible(self, root: object | None, selectors: tuple[str, ...]) -> bool:
+        assert self._page is not None
+        targets = [root] if root is not None else list(self._page.frames)
+        for scope in targets:
+            for sel in selectors:
+                try:
+                    loc = scope.locator(sel).last
+                    if loc.count() > 0 and loc.is_visible():
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    def _ensure_flow_settings(
+        self,
+        *,
+        mode: str = "image",
+        aspect_ratio: str = "9:16",
+        model_name: str = "Nano Banana 3",
+        resolution: str = "1k",
+        thinking_level: str = "Baixo",
+        batch_count: int = 4,
+        status_cb: Callable[[str], None] | None = None,
+    ) -> None:
+        """Abre o popover de configurações do Google Flow e aplica sempre o padrão configurado.
+
+        Padrão: Imagem | 9:16 | Nano Banana 3 | 1k | Nível de raciocínio: Baixo | x4.
+        """
+        assert self._page is not None
+        p = self._page
+        sig = (mode, aspect_ratio, model_name, resolution, thinking_level, int(batch_count))
+        if self._settings_sig == sig and self._settings_url == (p.url or ""):
+            return
+
+        if status_cb:
+            status_cb(
+                f"Aplicando padrão no Flow: {mode.upper()} • {aspect_ratio} • "
+                f"{model_name} • {resolution} • {thinking_level} • x{batch_count}"
+            )
+
+        # Se o popover já não estiver aberto, clica no botão trigger na barra do prompt
+        popover = self._find_settings_popover()
+        if popover is None:
+            popover_open = self._click_first_visible((
+                'button:has-text("Nano Banana")',
+                'button:has-text("Imagen")',
+                'button:has-text("Veo")',
+                'button:has-text("x4")',
+                'button:has-text("x1")',
+                'button:has-text("x2")',
+                'button:has-text("x3")',
+                'button:has(i:text-is("tune"))',
+                'button:has(span:text-is("tune"))',
+                'button[aria-label*="Settings" i]',
+                'button[aria-label*="Configurações" i]',
+            ))
+            if not popover_open:
+                return
+            p.wait_for_timeout(450)
+            popover = self._find_settings_popover()
+
+        # Quando não encontramos wrapper explícito, prefer_last evita clicar no trigger da barra principal
+        use_last = popover is None
+
+        # 1) Modo (Imagem / Vídeo)
+        if mode == "image":
+            self._click_first_visible(
+                (
+                    'button:has-text("Imagem")',
+                    'button:has-text("Image")',
+                    '[role="tab"]:has-text("Imagem")',
+                    '[role="tab"]:has-text("Image")',
+                ),
+                root=popover,
+                prefer_last=use_last,
+            )
+        else:
+            self._click_first_visible(
+                (
+                    'button:has-text("Vídeo")',
+                    'button:has-text("Video")',
+                    '[role="tab"]:has-text("Vídeo")',
+                    '[role="tab"]:has-text("Video")',
+                ),
+                root=popover,
+                prefer_last=use_last,
+            )
+
+        # 2) Proporção (9:16, 3:4, 1:1, 16:9) — só abre o sub-menu se ainda não estiver na desejada
+        if aspect_ratio and not self._popover_has_visible(
+            popover, (f'button:has-text("{aspect_ratio}")',)
+        ):
+            ar_open = self._click_first_visible(
+                (
+                    'button:has-text("16:9")',
+                    'button:has-text("9:16")',
+                    'button:has-text("4:3")',
+                    'button:has-text("3:4")',
+                    'button:has-text("1:1")',
+                ),
+                root=popover,
+                prefer_last=True,
+            )
+            if ar_open:
+                self._click_first_visible(
+                    (
+                        f'[role="option"]:has-text("{aspect_ratio}")',
+                        f'[role="menuitem"]:has-text("{aspect_ratio}")',
+                        f'li:has-text("{aspect_ratio}")',
+                        f'button:has-text("{aspect_ratio}")',
+                    ),
+                    prefer_last=True,
+                )
+
+        # 3) Modelo (Nano Banana 3) — só abre o sub-menu se o popover não mostrar o modelo desejado
+        if model_name and not self._popover_has_visible(
+            popover, (f'button:has-text("{model_name}")',)
+        ):
+            mod_open = self._click_first_visible(
+                (
+                    'button:has-text("Nano Banana")',
+                    'button:has-text("Imagen")',
+                    'button:has-text("Veo")',
+                ),
+                root=popover,
+                prefer_last=True,
+            )
+            if mod_open:
+                self._click_first_visible(
+                    (
+                        f'[role="option"]:has-text("{model_name}")',
+                        f'[role="menuitem"]:has-text("{model_name}")',
+                        f'li:has-text("{model_name}")',
+                        f'button:has-text("{model_name}")',
+                    ),
+                    prefer_last=True,
+                )
+
+        # 4) Resolução (1k / 2k)
+        if resolution:
+            self._click_first_visible(
+                (
+                    f'button:text-is("{resolution}")',
+                    f'button:text-is("{resolution.upper()}")',
+                    f'[role="radio"]:has-text("{resolution}")',
+                ),
+                root=popover,
+                prefer_last=use_last,
+            )
+
+        # 5) Nível de raciocínio (Baixo / Médio / Alto)
+        think_map = {
+            "Baixo": ("Baixo", "Low"),
+            "Médio": ("Médio", "Medium"),
+            "Alto": ("Alto", "High"),
+        }
+        think_labels = think_map.get(thinking_level, (thinking_level,))
+        self._click_first_visible(
+            tuple(
+                sel for lbl in think_labels for sel in (f'button:text-is("{lbl}")', f'button:has-text("{lbl}")')
+            ),
+            root=popover,
+            prefer_last=use_last,
+        )
+
+        # 6) Quantidade por geração (x4)
+        cnt_lbl = f"x{max(1, min(4, int(batch_count)))}"
+        self._click_first_visible(
+            (
+                f'button:text-is("{cnt_lbl}")',
+                f'[role="radio"]:text-is("{cnt_lbl}")',
+                f'button:has-text("{cnt_lbl}")',
+            ),
+            root=popover,
+            prefer_last=use_last,
+        )
+
+        # Fecha popover sem perder as seleções
+        try:
+            p.keyboard.press("Escape")
+            p.wait_for_timeout(350)
+        except Exception:
+            pass
+
+        self._settings_sig = sig
+        self._settings_url = p.url or ""
+
     def _generate_item_impl(
         self,
         ingredients: list[str],
@@ -960,6 +1228,10 @@ class PlaywrightFlowDriver:
         *,
         mode: str = "image",
         aspect_ratio: str = "9:16",
+        model_name: str = "Nano Banana 3",
+        resolution: str = "1k",
+        thinking_level: str = "Baixo",
+        batch_count: int = 4,
         identity_count: int = 0,
         status_cb: Callable[[str], None] | None = None,
         cancel_cb: Callable[[], bool] | None = None,
@@ -999,6 +1271,17 @@ class PlaywrightFlowDriver:
                     "Caixa de prompt do Google Flow não encontrada. Abra um projeto no navegador do Flow."
                 )
 
+        # 0) Garante a configuração padrão sempre: Imagem | 9:16 | Nano Banana 3 | 1k | Baixo | x4
+        self._ensure_flow_settings(
+            mode=mode,
+            aspect_ratio=aspect_ratio,
+            model_name=model_name,
+            resolution=resolution,
+            thinking_level=thinking_level,
+            batch_count=batch_count,
+            status_cb=status_cb,
+        )
+
         # 1) Sobe Folha + 3x4 + Ref 1 de uma vez no 1º item; nos seguintes reaproveita Folha + 3x4 e troca só a Ref
         self._upload_ingredients(ingredients, identity_count=identity_count, status_cb=status_cb)
 
@@ -1033,7 +1316,6 @@ class PlaywrightFlowDriver:
             except Exception:
                 typed_val = ""
         if len(typed_val) < min(10, len(clean_prompt)):
-            # Fallback para textarea padrão
             try:
                 prompt_box.fill(clean_prompt)
                 p.wait_for_timeout(400)
@@ -1048,11 +1330,11 @@ class PlaywrightFlowDriver:
         if btn_box is None:
             raise RuntimeError(
                 "Botão de gerar ('arrow_forward' / Create) não encontrado ou desabilitado no Google Flow. "
-                "Verifique se o prompt/modo estão ativos ou clique em '🔎 Diagnóstico DOM'."
+                "Verifique se o prompt/modo estão ativos ou clique em '🔎 DOM'."
             )
         if status_cb:
             status_cb(
-                f"Disparando geração (clique em x={int(btn_box['x'] + btn_box['width']/2)}, "
+                f"Disparando geração (x{batch_count}, clique em x={int(btn_box['x'] + btn_box['width']/2)}, "
                 f"y={int(btn_box['y'] + btn_box['height']/2)})…"
             )
         p.mouse.click(btn_box["x"] + btn_box["width"] / 2, btn_box["y"] + btn_box["height"] / 2)
@@ -1060,10 +1342,12 @@ class PlaywrightFlowDriver:
         # Espera inicial para o Flow iniciar o job antes do polling
         p.wait_for_timeout(5000)
 
-        # 5) Polling aguardando nova mídia estável por 2 ciclos consecutivos
+        # 5) Polling aguardando todas as mídias (ex.: x4) estabilizarem
+        expected = max(1, int(batch_count)) if mode == "image" else 1
         deadline = time.time() + self.timeout_seconds
         stable_candidate: list[tuple[object, str]] = []
         prev_fresh_urls: list[str] = []
+        stable_polls = 0
 
         while time.time() < deadline:
             if cancel_cb and cancel_cb():
@@ -1076,9 +1360,14 @@ class PlaywrightFlowDriver:
 
             if fresh_urls:
                 if fresh_urls == prev_fresh_urls:
+                    stable_polls += 1
+                else:
+                    prev_fresh_urls = fresh_urls
+                    stable_polls = 1
+                # Se atingiu a quantidade esperada (x4) por 2 polls, ou se estabilizou por 4 polls (~12s)
+                if (len(fresh_urls) >= expected and stable_polls >= 2) or stable_polls >= 4:
                     stable_candidate = fresh
                     break
-                prev_fresh_urls = fresh_urls
             p.wait_for_timeout(3000)
 
         if not stable_candidate:
@@ -1087,9 +1376,11 @@ class PlaywrightFlowDriver:
             )
 
         if status_cb:
-            status_cb(f"Baixando {len(stable_candidate)} resultado(s) gerado(s)…")
+            status_cb(f"Baixando {min(len(stable_candidate), expected)} resultado(s) gerado(s)…")
         ref_stem = Path(ingredients[-1]).stem
-        saved = self._download_generated_media(stable_candidate, Path(out_dir), ref_stem, mode)
+        saved = self._download_generated_media(
+            stable_candidate, Path(out_dir), ref_stem, mode, max_files=expected
+        )
         if not saved:
             raise RuntimeError("Geração concluída na tela, mas não foi possível baixar o arquivo.")
         return saved
