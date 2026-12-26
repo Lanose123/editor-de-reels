@@ -216,6 +216,10 @@ class PlaywrightInstagramDriver:
         if self.proxy_server:
             kwargs["proxy"] = {"server": self.proxy_server}
         self._ctx = self._pw.chromium.launch_persistent_context(**kwargs)
+        try:
+            self._ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
+        except Exception as exc:
+            logger.debug("add_init_script webdriver indisponível: %s", exc)
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
 
         if self.block_heavy_media:
@@ -242,11 +246,77 @@ class PlaywrightInstagramDriver:
             assert self._page is not None
             self._page.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
             self._page.wait_for_timeout(1800)
-            txt = self._page.inner_text("body") if self._page.locator("body").count() else ""
+            has_login = self._page.locator('input[name="username"], input[name="password"]').count() > 0
+            if has_login:
+                return False, "Faça login no Instagram no navegador persistente."
+            txt = self._page.inner_text("body")[:2000] if self._page.locator("body").count() else ""
+            has_nav = (
+                self._page.locator(
+                    'svg[aria-label="New post"], svg[aria-label="Nova publicação"], '
+                    'svg[aria-label="Home"], svg[aria-label="Página inicial"]'
+                ).count() > 0
+            )
             ch = detect_challenge(self._page.url, txt)
-            if ch:
+            if ch and not has_nav:
                 return False, ch
             return True, "Sessão ativa no Instagram."
+        return self._call(_do)
+
+    def get_last_post_time(self):
+        """Abre o perfil no Playwright, lê `<time datetime>` do post mais recente e retorna datetime local."""
+        from datetime import datetime
+
+        def _do():
+            self._ensure_open_impl()
+            assert self._page is not None
+            p = self._page
+            p.goto(IG_URL, wait_until="domcontentloaded", timeout=30000)
+            p.wait_for_timeout(1800)
+            self._assert_safe()
+
+            opened_prof = False
+            for sel in (
+                'a[role="link"]:has(svg[aria-label="Perfil"])',
+                'a[role="link"]:has(svg[aria-label="Profile"])',
+                'a[role="link"]:has(img[alt*="Foto do perfil" i])',
+                'a[role="link"]:has(img[alt*="profile picture" i])',
+                'a[role="link"]:has-text("Perfil")',
+                'a[role="link"]:has-text("Profile")',
+            ):
+                loc = p.locator(sel).first
+                if loc.count() > 0 and loc.is_visible():
+                    loc.click(timeout=4000)
+                    opened_prof = True
+                    break
+            if not opened_prof:
+                return None
+
+            p.wait_for_timeout(2000)
+            post = p.locator('a[href*="/reel/"], a[href*="/p/"]').first
+            if post.count() == 0:
+                return None
+            post.click(timeout=4000)
+            p.wait_for_timeout(2000)
+
+            iso = ""
+            t_loc = p.locator("time[datetime]").first
+            if t_loc.count() > 0:
+                iso = (t_loc.get_attribute("datetime") or "").strip()
+
+            for csel in ('svg[aria-label="Fechar"]', 'svg[aria-label="Close"]', 'button[aria-label="Fechar"]', 'button[aria-label="Close"]'):
+                cl = p.locator(csel).first
+                if cl.count() > 0 and cl.is_visible():
+                    try:
+                        cl.click(timeout=2000)
+                    except Exception as exc:
+                        logger.debug("Falha ao fechar modal de post após ler horário: %s", exc)
+                    break
+
+            if not iso:
+                return None
+            dt_utc = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+            return dt_utc.astimezone().replace(tzinfo=None)
+
         return self._call(_do)
 
     def _assert_safe(self) -> None:

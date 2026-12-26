@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListView,
     QListWidget,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSlider,
     QSplitter,
@@ -303,8 +305,12 @@ class BatchCreatePage(QWidget):
         ab.addWidget(b_add_a)
         ab.addWidget(b_reels_a)
         ab.addWidget(b_clr_a)
+        b_cat_a = QPushButton("🎵 Catálogo (Rotação anti-repetição)")
+        b_cat_a.setToolTip("Indexa assets/audios + reels-a-serem-usados e seleciona faixas fora de cooldown (7 dias)")
+        b_cat_a.clicked.connect(self._load_rotated_audios_from_catalog)
         ta_l.addWidget(self.aud_list, 1)
         ta_l.addLayout(ab)
+        ta_l.addWidget(b_cat_a)
         media_tabs.addTab(tab_aud, "Áudios")
 
         # Tab Legendas
@@ -355,14 +361,36 @@ class BatchCreatePage(QWidget):
         pair_row.addWidget(b_ai_match)
         ll.addLayout(pair_row)
 
-        # Fila de Lote
+        # Fila de Lote (com controle granular individual + edição inline)
         q_hdr = QLabel("Fila de Lote")
         q_hdr.setObjectName("section")
         ll.addWidget(q_hdr)
         self.queue_list = QListWidget()
         self.queue_list.setIconSize(QSize(34, 46))
+        self.queue_list.setToolTip("Duplo clique em um item para editar a legenda rapidamente")
         self.queue_list.currentRowChanged.connect(self._select_item)
+        self.queue_list.itemDoubleClicked.connect(lambda _it: self._edit_queue_caption_inline())
         ll.addWidget(self.queue_list, 2)
+
+        q_btns = QHBoxLayout()
+        q_btns.setSpacing(4)
+        b_qup = QPushButton("▲")
+        b_qup.setToolTip("Subir item selecionado na fila")
+        b_qup.clicked.connect(lambda: self._move_queue_item(-1))
+        b_qdn = QPushButton("▼")
+        b_qdn.setToolTip("Descer item selecionado na fila")
+        b_qdn.clicked.connect(lambda: self._move_queue_item(1))
+        b_qedit = QPushButton("✏ Legenda")
+        b_qedit.setToolTip("Editar legenda diretamente no item selecionado")
+        b_qedit.clicked.connect(self._edit_queue_caption_inline)
+        b_qdel = QPushButton("Remover")
+        b_qdel.setToolTip("Remover apenas este item da fila")
+        b_qdel.clicked.connect(self._remove_queue_item)
+        q_btns.addWidget(b_qup)
+        q_btns.addWidget(b_qdn)
+        q_btns.addWidget(b_qedit, 1)
+        q_btns.addWidget(b_qdel)
+        ll.addLayout(q_btns)
         split.addWidget(left)
 
         # ==========================================================
@@ -522,19 +550,28 @@ class BatchCreatePage(QWidget):
         tl.addStretch(1)
         insp_tabs.addTab(t_tab, "Texto")
 
-        # Tab Foto HSL
+        # Tab Foto HSL (rolável com todos os controles de photo_editor.py)
+        p_scroll = QScrollArea()
+        p_scroll.setWidgetResizable(True)
+        p_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        p_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         p_tab = QWidget()
         pl = QVBoxLayout(p_tab)
-        pl.setContentsMargins(0, 12, 0, 0)
-        pl.setSpacing(12)
+        pl.setContentsMargins(0, 10, 4, 0)
+        pl.setSpacing(10)
         self.sl_scale = ui_common.SliderRow("Escala", 20, 250, 100, fmt="{:.0f}%")
         self.sl_rot = ui_common.SliderRow("Rotação", -180, 180, 0, fmt="{:.0f}°")
+        self.sl_off_x = ui_common.SliderRow("Posição X", -100, 100, 0, fmt="{:+.0f}%")
+        self.sl_off_y = ui_common.SliderRow("Posição Y", -100, 100, 0, fmt="{:+.0f}%")
         self.sl_hue = ui_common.SliderRow("Matiz", -180, 180, 0, fmt="{:.0f}°")
         self.sl_sat = ui_common.SliderRow("Saturação", 0, 200, 100, fmt="{:.0f}%")
         self.sl_lig = ui_common.SliderRow("Luminosidade", -100, 100, 0, fmt="{:+.0f}%")
         self.sl_bri = ui_common.SliderRow("Brilho", -100, 100, 0, fmt="{:+.0f}%")
         self.sl_con = ui_common.SliderRow("Contraste", 50, 200, 100, fmt="{:.0f}%")
-        for s in (self.sl_scale, self.sl_rot, self.sl_hue, self.sl_sat, self.sl_lig, self.sl_bri, self.sl_con):
+        for s in (
+            self.sl_scale, self.sl_rot, self.sl_off_x, self.sl_off_y,
+            self.sl_hue, self.sl_sat, self.sl_lig, self.sl_bri, self.sl_con,
+        ):
             s.s.valueChanged.connect(self._on_photo_edited)
             pl.addWidget(s)
         flip_row = QHBoxLayout()
@@ -549,7 +586,8 @@ class BatchCreatePage(QWidget):
         b_rst_p.clicked.connect(self._reset_photo_adj)
         pl.addWidget(b_rst_p)
         pl.addStretch(1)
-        insp_tabs.addTab(p_tab, "Foto HSL")
+        p_scroll.setWidget(p_tab)
+        insp_tabs.addTab(p_scroll, "Foto HSL")
 
         # Tab Exportar
         e_tab = QWidget()
@@ -587,13 +625,22 @@ class BatchCreatePage(QWidget):
         self.anti_copy_ctrl = anti_copy_ui.AntiCopyControl()
         self.prog = QProgressBar()
         self.prog.setTextVisible(False)
+        exp_row = QHBoxLayout()
+        exp_row.setSpacing(6)
         self.btn_export = QPushButton("⬆  Exportar Lote")
         self.btn_export.setObjectName("primary")
         self.btn_export.setMinimumHeight(40)
         self.btn_export.clicked.connect(self._export_all)
+        self.btn_cancel_export = QPushButton("■ Cancelar")
+        self.btn_cancel_export.setMinimumHeight(40)
+        self.btn_cancel_export.setEnabled(False)
+        self.btn_cancel_export.setToolTip("Cancela a exportação em lote em andamento")
+        self.btn_cancel_export.clicked.connect(self._cancel_export)
+        exp_row.addWidget(self.btn_export, 2)
+        exp_row.addWidget(self.btn_cancel_export, 1)
         rl.addWidget(self.anti_copy_ctrl)
         rl.addWidget(self.prog)
-        rl.addWidget(self.btn_export)
+        rl.addLayout(exp_row)
 
         split.addWidget(right)
         split.setSizes([270, 450, 290])
@@ -704,6 +751,28 @@ class BatchCreatePage(QWidget):
         if linked:
             self._refresh_queue()
         self.fold_lbl.setText(f"✓ {added} áudios carregados de Reels ({linked} vinculados na fila).")
+
+    def _load_rotated_audios_from_catalog(self) -> None:
+        scope = self.profile.id if self.profile is not None else "default"
+        extra = list(self.profile.audios) if self.profile is not None else []
+        target_n = max(len(self.items), len(self.images), 12)
+        rotated = batch_create.select_rotated_audios(target_n, scope=scope, cooldown_hours=168.0, extra_files=extra)
+        if not rotated:
+            QMessageBox.information(
+                self,
+                "Catálogo vazio",
+                "Nenhuma faixa encontrada em assets/audios, reels-a-serem-usados ou no perfil ativo.",
+            )
+            return
+        self.audios = list(rotated)
+        for idx, it in enumerate(self.items):
+            it.audio = rotated[idx % len(rotated)]
+        self._refresh_lists()
+        if self.items:
+            self._refresh_queue()
+        self.fold_lbl.setText(
+            f"🎵 Catálogo: {len(rotated)} faixa(s) rotacionada(s) fora de cooldown (7d) para '{scope}'."
+        )
 
     def _clear_audios(self) -> None:
         self.audios.clear()
@@ -871,6 +940,60 @@ class BatchCreatePage(QWidget):
         elif self.items:
             self.queue_list.setCurrentRow(0)
 
+    def _move_queue_item(self, delta: int) -> None:
+        row = self.queue_list.currentRow()
+        nxt = row + delta
+        if not (0 <= row < len(self.items) and 0 <= nxt < len(self.items)):
+            return
+        self.items[row], self.items[nxt] = self.items[nxt], self.items[row]
+        self.current_idx = nxt
+        self._refresh_queue()
+        self.queue_list.setCurrentRow(nxt)
+
+    def _remove_queue_item(self) -> None:
+        row = self.queue_list.currentRow()
+        if not (0 <= row < len(self.items)):
+            return
+        self._stop_audio_preview(reset=True)
+        self.items.pop(row)
+        if not self.items:
+            self.current_idx = -1
+            self.preview_lbl.set_frame_pixmap(QPixmap())
+            self.preview_lbl.setText("Fila vazia")
+            self._refresh_queue()
+            return
+        new_row = min(row, len(self.items) - 1)
+        self.current_idx = new_row
+        self._refresh_queue()
+        self.queue_list.setCurrentRow(new_row)
+        self._select_item(new_row)
+
+    def _edit_queue_caption_inline(self) -> None:
+        row = self.queue_list.currentRow()
+        if not (0 <= row < len(self.items)):
+            return
+        it = self.items[row]
+        blocks = it.ensure_blocks()
+        cur_txt = blocks[0].text if blocks else it.caption
+        new_txt, ok = QInputDialog.getMultiLineText(
+            self,
+            f"Editar legenda — Item {row + 1}",
+            "Legenda exibida no vídeo:",
+            cur_txt,
+        )
+        if not ok:
+            return
+        cleaned = new_txt.strip()
+        it.caption = cleaned
+        if blocks:
+            blocks[0].text = cleaned
+        elif cleaned:
+            it.text_blocks = [batch_create.TextBlock(text=cleaned)]
+        self._refresh_queue()
+        self.queue_list.setCurrentRow(row)
+        self._sync_inspector()
+        self._update_preview()
+
     def _select_item(self, row: int) -> None:
         self._stop_audio_preview(reset=True)
         self.current_idx = row
@@ -891,7 +1014,7 @@ class BatchCreatePage(QWidget):
         blk = blocks[self.preview_lbl.selected_block] if 0 <= self.preview_lbl.selected_block < len(blocks) else None
         ctrls = (
             self.txt_edit, self.dur_mode, self.dur_spin, self.kenburns_cb,
-            self.sl_font.s, self.sl_scale.s, self.sl_rot.s,
+            self.sl_font.s, self.sl_scale.s, self.sl_rot.s, self.sl_off_x.s, self.sl_off_y.s,
             self.sl_hue.s, self.sl_sat.s, self.sl_lig.s, self.sl_bri.s, self.sl_con.s,
             self.cb_flip_h, self.cb_flip_v,
         )
@@ -904,6 +1027,8 @@ class BatchCreatePage(QWidget):
         self.kenburns_cb.setChecked(it.kenburns)
         self.sl_scale.setValue(int(round(it.photo_adj.scale * 100)))
         self.sl_rot.setValue(int(round(it.photo_adj.rotation)))
+        self.sl_off_x.setValue(int(round(it.photo_adj.offset_x * 100)))
+        self.sl_off_y.setValue(int(round(it.photo_adj.offset_y * 100)))
         self.sl_hue.setValue(int(round(it.photo_adj.hue)))
         self.sl_sat.setValue(int(round(it.photo_adj.saturation * 100)))
         self.sl_lig.setValue(int(round(it.photo_adj.lightness)))
@@ -929,6 +1054,8 @@ class BatchCreatePage(QWidget):
         it = self.items[self.current_idx]
         it.photo_adj.scale = self.sl_scale.s.value() / 100.0
         it.photo_adj.rotation = float(self.sl_rot.s.value())
+        it.photo_adj.offset_x = self.sl_off_x.s.value() / 100.0
+        it.photo_adj.offset_y = self.sl_off_y.s.value() / 100.0
         it.photo_adj.hue = float(self.sl_hue.s.value())
         it.photo_adj.saturation = self.sl_sat.s.value() / 100.0
         it.photo_adj.lightness = float(self.sl_lig.s.value())
@@ -1329,6 +1456,17 @@ class BatchCreatePage(QWidget):
         menu.addAction(act)
         menu.exec(QCursor.pos())
 
+    def _cancel_export(self) -> None:
+        self._cancelled = True
+        self.btn_cancel_export.setEnabled(False)
+        self.fold_lbl.setText("⏳ Cancelando exportação…")
+        try:
+            import app_bus
+
+            app_bus.get_bus().emit_cancel_requested("batch_export", source="criar_lote")
+        except Exception:
+            pass
+
     def _export_all(self) -> None:
         if not self.items:
             QMessageBox.warning(self, "Fila vazia", "Monte a fila antes de exportar.")
@@ -1345,6 +1483,7 @@ class BatchCreatePage(QWidget):
         clean = self.clean_cb.isChecked()
         ac_cfg = self.anti_copy_ctrl.get_config()
         self.btn_export.setEnabled(False)
+        self.btn_cancel_export.setEnabled(True)
         self.prog.setMaximum(total)
         self.prog.setValue(0)
         self.fold_lbl.setText(f"⏳ Exportando 0/{total}…")
@@ -1361,15 +1500,21 @@ class BatchCreatePage(QWidget):
             done_n = 0
             for idx, it in enumerate(items_snapshot, 1):
                 if self._cancelled:
-                    break
+                    it.status = "Cancelado"
+                    continue
                 dst = Path(out_dir) / f"reel_lote_{idx:03d}.mp4"
-                batch_create.render_batch_item(
-                    it,
-                    dst,
-                    clean=clean,
-                    anti_copy_cfg=ac_cfg if ac_cfg.enabled else None,
-                    cancel_cb=lambda: self._cancelled,
-                )
+                try:
+                    batch_create.render_batch_item(
+                        it,
+                        dst,
+                        clean=clean,
+                        anti_copy_cfg=ac_cfg if ac_cfg.enabled else None,
+                        cancel_cb=lambda: self._cancelled,
+                    )
+                except core.Cancelled:
+                    self._cancelled = True
+                    it.status = "Cancelado"
+                    continue
                 it.status = "Pronto"
                 exported_paths.append(str(dst))
                 done_n = idx
@@ -1384,6 +1529,7 @@ class BatchCreatePage(QWidget):
             if w in self._active_workers:
                 self._active_workers.remove(w)
             self.btn_export.setEnabled(True)
+            self.btn_cancel_export.setEnabled(False)
 
         def _prog(val: float) -> None:
             done = int(val)
@@ -1402,6 +1548,20 @@ class BatchCreatePage(QWidget):
             self.top_pct_lbl.setText(f"{n}/{total} ({int(round((n / max(1, total)) * 100))}%)")
             self._refresh_queue()
             if exported_paths:
+                try:
+                    import audio_catalog
+
+                    cat = audio_catalog.get_catalog()
+                    scope = self.profile.id if self.profile is not None else "default"
+                    btag = Path(out_dir).name
+                    for it in items_snapshot[:n]:
+                        if it.audio:
+                            res_a = batch_create.resolve_audio_source(it.audio)
+                            if res_a:
+                                cat.mark_used(res_a, scope=scope, batch_tag=btag, save_after=False)
+                    cat.save()
+                except Exception:
+                    pass
                 import app_bus
 
                 app_bus.get_bus().emit_media_attached(

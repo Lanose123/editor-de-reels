@@ -996,3 +996,57 @@ class RealtimePlayerBar(QFrame):
                 pass
 
 
+def set_status_badge(lbl: QLabel, text: str, kind: str = "neutral") -> None:
+    """Atualiza texto e estilo semântico (`ok`, `warn`, `bad`, `neutral`) de um badge Qt."""
+    lbl.setText(text)
+    lbl.setObjectName(f"badge_{kind}")
+    st = lbl.style()
+    if st is not None:
+        st.unpolish(lbl)
+        st.polish(lbl)
+
+
+def append_timestamped_log(view, msg: str) -> None:
+    """Adiciona linha com timestamp `[HH:MM:SS]` a um QPlainTextEdit de log."""
+    from datetime import datetime
+
+    ts = datetime.now().strftime("%H:%M:%S")
+    view.appendPlainText(f"[{ts}] {msg}")
+
+
+def run_async_worker(
+    pool,
+    active_workers: list,
+    fn: Callable,
+    *,
+    on_done: Callable | None = None,
+    on_error: Callable[[str], None] | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> Worker:
+    """Dispara um `Worker` no `QThreadPool` mantendo referência viva até concluir (evita GC prematuro)."""
+    w = Worker(fn)
+    active_workers.append(w)
+
+    def _cleanup() -> None:
+        if w in active_workers:
+            active_workers.remove(w)
+
+    def _ok(res) -> None:
+        _cleanup()
+        if on_done is not None:
+            on_done(res)
+
+    def _fail(err: str) -> None:
+        _cleanup()
+        if on_error is not None:
+            on_error(err)
+
+    if on_progress is not None:
+        w.signals.progress.connect(on_progress)
+    w.signals.done.connect(_ok)
+    w.signals.failed.connect(_fail)
+    pool.start(w)
+    return w
+
+
+

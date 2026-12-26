@@ -1220,6 +1220,44 @@ class Main(QMainWindow):
                 self.sb_profile_lbl.setText(f"👤 {prof.name}{st}")
             else:
                 self.sb_profile_lbl.setText("👤 Sem perfil ativo")
+        if hasattr(self, "sb_profile_combo"):
+            self._refresh_sidebar_profiles(active_id=prof.id if prof is not None else "")
+
+    def _refresh_sidebar_profiles(self, active_id: str = "") -> None:
+        import profiles as _profiles
+
+        self.sb_profile_combo.blockSignals(True)
+        self.sb_profile_combo.clear()
+        self.sb_profile_combo.addItem("Sem perfil ativo", "")
+        profs = _profiles.list_profiles()
+        for p in profs:
+            lbl = f"{p.name} ({p.niche_style})" if p.niche_style else p.name
+            self.sb_profile_combo.addItem(lbl, p.id)
+        self.sb_profile_combo.addItem("+ Gerenciar / Criar perfil…", "__manage__")
+        idx = self.sb_profile_combo.findData(active_id)
+        self.sb_profile_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.sb_profile_combo.blockSignals(False)
+
+    def _on_sidebar_profile_changed(self, _index: int) -> None:
+        import profiles as _profiles
+
+        pid = self.sb_profile_combo.currentData()
+        if pid == "__manage__":
+            dlg = profile_dialog.ProfileDialog(self)
+            if dlg.exec() == profile_dialog.QDialog.DialogCode.Accepted and dlg.selected_profile:
+                self.set_active_profile(dlg.selected_profile)
+            else:
+                cur_id = self.profile_page.profile.id if self.profile_page.profile else ""
+                self._refresh_sidebar_profiles(active_id=cur_id)
+            return
+        if not pid:
+            self.set_active_profile(None)
+            return
+        try:
+            prof = _profiles.load_profile(str(pid))
+            self.set_active_profile(prof)
+        except Exception as exc:
+            self.status.setText(f"Erro ao trocar perfil: {exc}")
 
     def _build_sidebar(self) -> QFrame:
         sb = QFrame()
@@ -1254,6 +1292,12 @@ class Main(QMainWindow):
         )
         self.sb_profile_lbl.setWordWrap(True)
         lay.addWidget(self.sb_profile_lbl)
+
+        self.sb_profile_combo = QComboBox()
+        self.sb_profile_combo.setToolTip("Trocar rapidamente o perfil ativo de modelo em todas as abas")
+        self.sb_profile_combo.currentIndexChanged.connect(self._on_sidebar_profile_changed)
+        self._refresh_sidebar_profiles()
+        lay.addWidget(self.sb_profile_combo)
         lay.addSpacing(4)
 
         self._nav_group = QButtonGroup(self)

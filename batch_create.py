@@ -557,6 +557,22 @@ def preview_batch_item(
     return frame
 
 
+def select_rotated_audios(
+    count: int,
+    *,
+    scope: str = "default",
+    cooldown_hours: float = 168.0,
+    extra_files: list[str] | None = None,
+) -> list[str]:
+    """Seleciona faixas do catálogo unificado com rotação e cooldown anti-repetição."""
+    import audio_catalog
+
+    cat = audio_catalog.get_catalog()
+    cat.scan_sources(extra_files=extra_files or [], probe_durations=False, save_after=True)
+    tracks = cat.select_tracks(count, scope=scope, cooldown_hours=cooldown_hours, allow_fallback=True)
+    return [t.path for t in tracks]
+
+
 def render_batch_item(
     item: BatchItem,
     out_path: str | Path,
@@ -566,6 +582,7 @@ def render_batch_item(
     height: int = 1920,
     fps: int = 30,
     anti_copy_cfg=None,
+    normalize_audio: bool = True,
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> Path:
@@ -576,6 +593,10 @@ def render_batch_item(
     has_audio = bool(resolved_audio and Path(resolved_audio).exists())
     dur = item.fixed_duration if (item.duration_mode == "fixed" or not has_audio) else probe_audio_duration(resolved_audio)
     dur = max(0.5, float(dur))
+
+    import audio_catalog
+
+    audio_norm_af = audio_catalog.build_audio_norm_filter(dur) if (has_audio and normalize_audio) else ""
 
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -612,6 +633,8 @@ def render_batch_item(
                 c_list += ["-r", str(fps), "-t", f"{dur:.3f}"]
                 c_list += cur_enc
                 if has_audio:
+                    if audio_norm_af:
+                        c_list += ["-af", audio_norm_af]
                     c_list += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
                 c_list.append(str(raw_mp4))
                 return c_list
@@ -702,7 +725,10 @@ def render_batch_item(
 
         a_base_label: str | None = None
         if audio_idx is not None:
-            base_parts.append(f"[{audio_idx}:a:0]atrim=duration={dur:.4f},asetpts=PTS-STARTPTS[a_base]")
+            if audio_norm_af:
+                base_parts.append(f"[{audio_idx}:a:0]{audio_norm_af}[a_base]")
+            else:
+                base_parts.append(f"[{audio_idx}:a:0]atrim=duration={dur:.4f},asetpts=PTS-STARTPTS[a_base]")
             a_base_label = "[a_base]"
 
         ac_parts, v_out, a_out = anti_copy.append_anti_copy_filters(

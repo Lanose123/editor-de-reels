@@ -76,15 +76,25 @@ class PostQueue:
         self.last_posted_at: str = last_posted_at
         self.accounts: list[AccountConfig] = list(accounts or [])
 
-    def add_videos(self, paths: list[str], default_caption: str = "") -> list[QueueItem]:
+    def add_videos(
+        self,
+        paths: list[str],
+        default_caption: str = "",
+        *,
+        caption: str = "",
+        first_comment: str = "",
+    ) -> list[QueueItem]:
         added: list[QueueItem] = []
+        eff_cap = caption if caption else default_caption
         with self._lock:
             for p in paths:
                 if not p:
                     continue
-                item = QueueItem(video_path=str(p), caption=default_caption)
+                item = QueueItem(video_path=str(p), caption=eff_cap, first_comment=first_comment)
                 self.items.append(item)
                 added.append(item)
+            if added and self.active_accounts():
+                self.distribute_pending(only_unassigned=True)
         return added
 
     def import_from_reelsproj(self, proj_path: str | Path, videos_dir: str | Path | None = None) -> list[QueueItem]:

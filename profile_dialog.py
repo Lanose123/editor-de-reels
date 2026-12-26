@@ -169,6 +169,14 @@ class ProfilePage(QWidget):
         id_row.addLayout(sheet_col, 1)
         id_row.addLayout(p34_col, 1)
         idc.addLayout(id_row)
+
+        idc.addWidget(QLabel("Âncora fixa de identidade (Google Flow — inglês, opcional)"))
+        self.identity_prompt_edit = QTextEdit()
+        self.identity_prompt_edit.setMaximumHeight(64)
+        self.identity_prompt_edit.setPlaceholderText(
+            "Ex.: long wavy red hair, mandala tattoo below chest, slender athletic build, natural skin texture…"
+        )
+        idc.addWidget(self.identity_prompt_edit)
         lay.addWidget(id_card)
 
         lists_row = QHBoxLayout()
@@ -218,6 +226,7 @@ class ProfilePage(QWidget):
             self.name_edit.clear()
             self.style_edit.clear()
             self.notes_edit.clear()
+            self.identity_prompt_edit.clear()
             self.photos_list.clear()
             self.audios_list.clear()
             self._set_thumb(self.lbl_sheet_thumb, "", "Sem Folha")
@@ -229,6 +238,7 @@ class ProfilePage(QWidget):
         self.name_edit.setText(prof.name)
         self.style_edit.setText(prof.niche_style)
         self.notes_edit.setPlainText(prof.notes)
+        self.identity_prompt_edit.setPlainText(prof.identity_prompt)
         self._set_thumb(self.lbl_sheet_thumb, prof.sheet_photo, "Sem Folha")
         self._set_thumb(self.lbl_3x4_thumb, prof.portrait_3x4, "Sem 3x4")
         self.lbl_sheet_name.setText(f"Folha: {Path(prof.sheet_photo).name}" if prof.sheet_photo else "Folha (Character Sheet): —")
@@ -270,6 +280,7 @@ class ProfilePage(QWidget):
         self.profile.name = self.name_edit.text().strip() or self.profile.name
         self.profile.niche_style = self.style_edit.text().strip()
         self.profile.notes = self.notes_edit.toPlainText().strip()
+        self.profile.identity_prompt = self.identity_prompt_edit.toPlainText().strip()
         profiles.save_profile(self.profile)
         self.set_profile(self.profile)
         self.profile_updated.emit(self.profile)

@@ -322,6 +322,16 @@ class FlowAutomationPage(QWidget):
         del_row.addWidget(self.max_delay_spin)
         rl.addLayout(del_row)
 
+        self.cb_include_3x4 = QCheckBox("Incluir Foto 3x4 como âncora extra")
+        self.cb_include_3x4.setChecked(True)
+        self.cb_include_3x4.toggled.connect(self._on_config_edited)
+        rl.addWidget(self.cb_include_3x4)
+
+        self.cb_prefer_2k = QCheckBox("Priorizar download em 2K individual")
+        self.cb_prefer_2k.setChecked(True)
+        self.cb_prefer_2k.toggled.connect(self._on_config_edited)
+        rl.addWidget(self.cb_prefer_2k)
+
         self.cb_auto_attach = QCheckBox("Anexar gerados às fotos da modelo")
         self.cb_auto_attach.setChecked(True)
         self.cb_auto_attach.toggled.connect(self._on_config_edited)
@@ -336,6 +346,17 @@ class FlowAutomationPage(QWidget):
         out_row.addWidget(self.out_dir_edit, 1)
         out_row.addWidget(b_out)
         rl.addLayout(out_row)
+
+        art_row = QHBoxLayout()
+        b_kit = QPushButton("📄 prompts_kit.txt")
+        b_kit.setToolTip("Abrir registro de prompts e arquivos gerados deste lote")
+        b_kit.clicked.connect(self._open_prompts_kit)
+        b_fail_j = QPushButton("⚠ flow_falhas.json")
+        b_fail_j.setToolTip("Abrir log JSON de falhas/recusas do Google Flow desta modelo")
+        b_fail_j.clicked.connect(self._open_failures_json)
+        art_row.addWidget(b_kit)
+        art_row.addWidget(b_fail_j)
+        rl.addLayout(art_row)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -390,37 +411,19 @@ class FlowAutomationPage(QWidget):
         return box, img
 
     def _set_badge(self, lbl: QLabel, text: str, kind: str) -> None:
-        lbl.setText(text)
-        lbl.setObjectName(f"badge_{kind}")
-        lbl.style().unpolish(lbl)
-        lbl.style().polish(lbl)
+        ui_common.set_status_badge(lbl, text, kind)
 
     def _log(self, msg: str) -> None:
-        ts = datetime.now().strftime("%H:%M:%S")
-        self.log_view.appendPlainText(f"[{ts}] {msg}")
+        ui_common.append_timestamped_log(self.log_view, msg)
 
     def _run_async(self, fn, on_done, on_error=None) -> None:
-        w = ui_common.Worker(fn)
-        self._active_workers.append(w)
-
-        def _cleanup() -> None:
-            if w in self._active_workers:
-                self._active_workers.remove(w)
-
-        def _ok(res) -> None:
-            _cleanup()
-            on_done(res)
-
-        def _fail(err: str) -> None:
-            _cleanup()
-            if on_error:
-                on_error(err)
-            else:
-                self._log(f"Erro: {err}")
-
-        w.signals.done.connect(_ok)
-        w.signals.failed.connect(_fail)
-        self.pool.start(w)
+        ui_common.run_async_worker(
+            self.pool,
+            self._active_workers,
+            fn,
+            on_done=on_done,
+            on_error=on_error if on_error is not None else (lambda err: self._log(f"Erro: {err}")),
+        )
 
     # ---------- Perfil e Sessão ----------
 
@@ -700,6 +703,8 @@ class FlowAutomationPage(QWidget):
             self.count_combo.setCurrentIndex(max(0, self.count_combo.findData(int(cfg.batch_count))))
             self.min_delay_spin.setValue(max(3, int(cfg.delay_min_seconds)))
             self.max_delay_spin.setValue(max(5, int(cfg.delay_max_seconds)))
+            self.cb_include_3x4.setChecked(bool(cfg.include_3x4))
+            self.cb_prefer_2k.setChecked(bool(cfg.prefer_2k_download))
             self.cb_auto_attach.setChecked(bool(cfg.auto_attach_to_profile))
             if cfg.output_dir:
                 self.out_dir_edit.setText(cfg.output_dir)
@@ -720,6 +725,8 @@ class FlowAutomationPage(QWidget):
         cfg.batch_count = int(self.count_combo.currentData() or 4)
         cfg.delay_min_seconds = int(self.min_delay_spin.value())
         cfg.delay_max_seconds = max(cfg.delay_min_seconds, int(self.max_delay_spin.value()))
+        cfg.include_3x4 = self.cb_include_3x4.isChecked()
+        cfg.prefer_2k_download = self.cb_prefer_2k.isChecked()
         cfg.auto_attach_to_profile = self.cb_auto_attach.isChecked()
         cfg.output_dir = self.out_dir_edit.text().strip()
         self._autosave()
@@ -732,6 +739,8 @@ class FlowAutomationPage(QWidget):
         cfg.resolution = "1k"
         cfg.thinking_level = "Baixo"
         cfg.batch_count = 4
+        cfg.include_3x4 = True
+        cfg.prefer_2k_download = True
         self._sync_config_ui()
         self._autosave()
         self._log("Padrão Google Flow restaurado: Imagem • 9:16 • Nano Banana 3 • 1k • Baixo • x4.")
@@ -741,6 +750,32 @@ class FlowAutomationPage(QWidget):
         if d:
             self.out_dir_edit.setText(d)
             self._on_config_edited()
+
+    def _open_local_artifact(self, path: Path, missing_msg: str) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        if path.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        else:
+            QMessageBox.information(self, "Arquivo ainda não gerado", f"{missing_msg}\n\nCaminho esperado:\n{path}")
+
+    def _open_prompts_kit(self) -> None:
+        base_out = Path(self.out_dir_edit.text().strip() or str(RAIZ / "edicoes" / "flow_gerados"))
+        self._open_local_artifact(
+            base_out / "prompts_kit.txt",
+            "Nenhum `prompts_kit.txt` foi gerado ainda nesta pasta de saída.",
+        )
+
+    def _open_failures_json(self) -> None:
+        if self.profile is not None:
+            p = self.profile.get_flow_failures_path()
+        else:
+            p = RAIZ / "edicoes" / "flow_falhas.json"
+        self._open_local_artifact(
+            p,
+            "Nenhuma falha registrada ainda em `flow_falhas.json` para esta modelo.",
+        )
 
     # ---------- Navegador Google Flow ----------
 
@@ -796,11 +831,12 @@ class FlowAutomationPage(QWidget):
         if self.profile is None:
             QMessageBox.warning(self, "Perfil", "Selecione um perfil de modelo primeiro.")
             return False
-        if not (self.profile.sheet_photo or self.profile.portrait_3x4):
+        if not self.profile.sheet_photo or not Path(self.profile.sheet_photo).is_file():
             QMessageBox.warning(
                 self,
-                "Identidade faltando",
-                "Selecione pelo menos a imagem Folha ou a Foto 3x4 da modelo antes de iniciar.",
+                "Folha da modelo obrigatória",
+                "Selecione a imagem Folha (Character Sheet) válida da modelo antes de iniciar.\n"
+                "Regra operacional: sem folha anexada, o Flow não dispara gerações.",
             )
             return False
         if self.queue.next_pending() is None:
@@ -902,6 +938,9 @@ class FlowAutomationPage(QWidget):
 
         sheet = self.profile.sheet_photo
         p34 = self.profile.portrait_3x4
+        identity_anchor = self.profile.identity_prompt
+        model_label = self.profile.name
+        failures_path = self.profile.get_flow_failures_path()
         out_dir = self.out_dir_edit.text().strip() or str(self.profile.folder / "flow_gerados")
         cfg = self.queue.config
         claim_tok = nxt.claim_token
@@ -915,6 +954,9 @@ class FlowAutomationPage(QWidget):
                     sheet_photo=sheet,
                     portrait_3x4=p34,
                     out_dir=out_dir,
+                    identity_anchor=identity_anchor,
+                    model_label=model_label,
+                    failures_json_path=failures_path,
                     log_cb=self._log_signal.emit,
                     status_cb=self._log_signal.emit,
                     cancel_cb=lambda: self._cancelled,

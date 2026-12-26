@@ -1,13 +1,17 @@
-"""Aba 📤 Postador em Massa: fila persistente, navegador embutido/persistente e scheduler com jitter."""
+"""Aba 📤 Postador em Massa: fila multi-contas persistente, sessões Playwright isoladas e scheduler com jitter."""
 from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import shutil
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
+    QDialog,
     QFileDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -25,18 +29,62 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import app_logging
 import gemini_helper
 import ig_poster_browser
 import poster_queue
 import profiles
 import ui_common
 
+logger = app_logging.get_logger(__name__)
+
 RAIZ = Path(__file__).resolve().parent
 DEFAULT_SESSIONS_DIR = RAIZ / "poster_sessions"
 
 
+class _AddAccountDialog(QDialog):
+    """Diálogo compacto para adicionar uma conta do Instagram com proxy/economia de banda próprios."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Adicionar conta Instagram")
+        self.resize(380, 210)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.handle_edit = QLineEdit()
+        self.handle_edit.setPlaceholderText("@minha_conta")
+        self.label_edit = QLineEdit()
+        self.label_edit.setPlaceholderText("Rótulo opcional (ex.: Conta Principal)")
+        self.proxy_edit = QLineEdit()
+        self.proxy_edit.setPlaceholderText("Opcional: http://user:pass@host:port")
+        self.cb_block = QCheckBox("Bloquear mídias pesadas fora do upload")
+        self.cb_block.setChecked(True)
+        form.addRow("Usuário / @handle:", self.handle_edit)
+        form.addRow("Rótulo:", self.label_edit)
+        form.addRow("Proxy:", self.proxy_edit)
+        form.addRow("", self.cb_block)
+        lay.addLayout(form)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        b_cancel = QPushButton("Cancelar")
+        b_cancel.clicked.connect(self.reject)
+        b_ok = QPushButton("Adicionar conta")
+        b_ok.setObjectName("primary")
+        b_ok.clicked.connect(self._confirm)
+        row.addWidget(b_cancel)
+        row.addWidget(b_ok)
+        lay.addLayout(row)
+
+    def _confirm(self) -> None:
+        if not self.handle_edit.text().strip():
+            QMessageBox.warning(self, "Campo obrigatório", "Informe o @handle ou nome da conta.")
+            return
+        self.accept()
+
+
 class PosterPage(QWidget):
-    """Aba Postador em Massa com navegador embutido/persistente e publicação espaçada."""
+    """Aba Postador em Massa convergente em Playwright persistente com suporte Multi-Contas."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -46,16 +94,15 @@ class PosterPage(QWidget):
         self.pool = QThreadPool.globalInstance()
         self._active_workers: list[ui_common.Worker] = []
 
-        self._driver: ig_poster_browser.PlaywrightInstagramDriver | None = None
-        self._web_view = None
-        self._web_profile = None
-        self._state: str = "Idle"  # Idle | Aguardando janela | Fazendo upload | Publicando | Pausado | Erro
+        # Pool de drivers Playwright isolados por account_id (1 sessão persistente por conta)
+        self._drivers: dict[str, ig_poster_browser.PlaywrightInstagramDriver] = {}
+        self._state: str = "Idle"
         self._countdown_sec: int = 0
         self._paused: bool = False
         self._cancelled: bool = False
         self._posting_now: bool = False
-        self._auto_started: bool = False
-        self._current_item_idx: int = -1
+        self._current_item_id: str = ""
+        self._visible_indices: list[int] = []
 
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(1000)
@@ -70,10 +117,10 @@ class PosterPage(QWidget):
         split.setChildrenCollapsible(False)
 
         # ==========================================================
-        # COLUNA ESQUERDA: Fila e Anexação de Mídia
+        # COLUNA ESQUERDA: Fila Unificada + Filtro por Conta + Edição
         # ==========================================================
         left = QFrame()
-        left.setMinimumWidth(250)
+        left.setMinimumWidth(260)
         left.setStyleSheet("QFrame { background: #161922; border: none; }")
         ll = QVBoxLayout(left)
         ll.setContentsMargins(10, 10, 10, 10)
@@ -91,6 +138,13 @@ class PosterPage(QWidget):
         row_add.addWidget(b_add_v)
         row_add.addWidget(b_imp_p)
         ll.addLayout(row_add)
+
+        flt_row = QHBoxLayout()
+        flt_row.addWidget(QLabel("Filtrar conta:"))
+        self.account_filter = QComboBox()
+        self.account_filter.currentIndexChanged.connect(self._refresh_queue_list)
+        flt_row.addWidget(self.account_filter, 1)
+        ll.addLayout(flt_row)
 
         self.queue_list = QListWidget()
         self.queue_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -124,11 +178,10 @@ class PosterPage(QWidget):
         row_io.addWidget(b_load_q)
         ll.addLayout(row_io)
 
-        # Edição rápida do item selecionado
         c_ed, el_ed = ui_common.card("Edição rápida do item")
         el_ed.addWidget(QLabel("Legenda do post"))
         self.cap_edit = QTextEdit()
-        self.cap_edit.setMaximumHeight(68)
+        self.cap_edit.setMaximumHeight(66)
         self.cap_edit.textChanged.connect(self._on_item_text_edited)
         el_ed.addWidget(self.cap_edit)
         el_ed.addWidget(QLabel("1º Comentário (opcional — CTA/ponte)"))
@@ -157,7 +210,7 @@ class PosterPage(QWidget):
         split.addWidget(left)
 
         # ==========================================================
-        # CENTRO: Navegador Embutido / Sessão Persistente + Logs
+        # CENTRO: Gestão Multi-Contas Playwright + Logs
         # ==========================================================
         center = QFrame()
         center.setStyleSheet("QFrame { background: #0B0D12; border: none; }")
@@ -166,7 +219,7 @@ class PosterPage(QWidget):
         cl.setSpacing(8)
 
         nav_bar = QHBoxLayout()
-        self.session_lbl = QLabel("Sessão: padrão")
+        self.session_lbl = QLabel("Sessão Playwright: padrão")
         self.session_lbl.setStyleSheet("color: #93C5FD; font-weight: 600;")
         self.btn_open_ig = QPushButton("🌐 Abrir Instagram (Login)")
         self.btn_open_ig.setObjectName("primary")
@@ -180,23 +233,49 @@ class PosterPage(QWidget):
         nav_bar.addWidget(self.session_status_lbl)
         cl.addLayout(nav_bar)
 
-        self.log_view = QPlainTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumHeight(150)
-        self.log_view.setStyleSheet("background: #0F1117; border: 1px solid #2A2F3D; border-radius: 8px; font-family: monospace; font-size: 8.5pt;")
+        # Painel de Contas Isoladas (Multi-Contas)
+        c_acc, al = ui_common.card("Contas Instagram (Sessões Playwright Isoladas)")
+        acc_btns = QHBoxLayout()
+        b_add_acc = QPushButton("+ Conta")
+        b_add_acc.clicked.connect(self._add_account_dialog)
+        self.btn_toggle_acc = QPushButton("⏸ Pausar / Reativar")
+        self.btn_toggle_acc.clicked.connect(self._toggle_selected_account)
+        b_dist = QPushButton("⚖ Distribuir Fila")
+        b_dist.setToolTip("Distribui itens pendentes por menor carga entre contas ativas (round-robin)")
+        b_dist.clicked.connect(self._distribute_queue)
+        b_del_acc = QPushButton("Remover")
+        b_del_acc.clicked.connect(self._remove_selected_account)
+        acc_btns.addWidget(b_add_acc)
+        acc_btns.addWidget(self.btn_toggle_acc)
+        acc_btns.addWidget(b_dist)
+        acc_btns.addWidget(b_del_acc)
+        al.addLayout(acc_btns)
 
-        # Área do navegador embutido (QtWebEngine se disponível, senão painel de sessão Playwright)
-        self.browser_box = QFrame()
-        self.browser_box.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }")
-        bl = QVBoxLayout(self.browser_box)
-        bl.setContentsMargins(6, 6, 6, 6)
-        self._init_browser_widget(bl)
-        cl.addWidget(self.browser_box, 3)
+        self.accounts_list = QListWidget()
+        self.accounts_list.setMaximumHeight(165)
+        self.accounts_list.currentRowChanged.connect(self._on_select_account)
+        al.addWidget(self.accounts_list)
+
+        self.driver_info_lbl = QLabel(
+            "Backend: Playwright Chromium persistente (sem QtWebEngine / zero vazamento de páginas).\n"
+            "Cada conta mantém cookies e pasta próprios em perfis/<modelo>/ig_accounts/<conta>/."
+        )
+        self.driver_info_lbl.setWordWrap(True)
+        self.driver_info_lbl.setStyleSheet("color: #8E94A5; font-size: 8.4pt;")
+        al.addWidget(self.driver_info_lbl)
+        cl.addWidget(c_acc)
 
         log_hdr = QLabel("Log de Eventos")
         log_hdr.setObjectName("section")
         cl.addWidget(log_hdr)
-        cl.addWidget(self.log_view, 1)
+
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setStyleSheet(
+            "background: #0F1117; border: 1px solid #2A2F3D; border-radius: 8px; "
+            "font-family: monospace; font-size: 8.5pt;"
+        )
+        cl.addWidget(self.log_view, 2)
 
         split.addWidget(center)
 
@@ -239,12 +318,12 @@ class PosterPage(QWidget):
         self.spin_retries.setRange(0, 5)
         self.spin_retries.setValue(self.queue.config.max_retries)
 
-        self.cb_pause_chal = QCheckBox("Pausar em desafio/bloqueio")
+        self.cb_pause_chal = QCheckBox("Pausar conta em desafio/checkpoint")
         self.cb_pause_chal.setChecked(self.queue.config.pause_on_challenge)
         self.cb_block_media = QCheckBox("Bloquear mídias pesadas")
         self.cb_block_media.setChecked(self.queue.config.block_heavy_media)
         self.proxy_edit = QLineEdit()
-        self.proxy_edit.setPlaceholderText("Proxy opcional (http://user:pass@host:port)")
+        self.proxy_edit.setPlaceholderText("Proxy global opcional (http://user:pass@host:port)")
 
         for w in (self.spin_min, self.spin_max, self.spin_jit, self.spin_retries):
             w.valueChanged.connect(self._sync_config_from_ui)
@@ -262,7 +341,7 @@ class PosterPage(QWidget):
         cfgl.addWidget(self.spin_retries)
         cfgl.addWidget(self.cb_pause_chal)
         cfgl.addWidget(self.cb_block_media)
-        cfgl.addWidget(QLabel("Proxy"))
+        cfgl.addWidget(QLabel("Proxy padrão"))
         cfgl.addWidget(self.proxy_edit)
         rl.addWidget(c_cfg)
 
@@ -290,80 +369,169 @@ class PosterPage(QWidget):
 
         right_scroll.setWidget(right)
         split.addWidget(right_scroll)
-        split.setSizes([280, 460, 280])
+        split.setSizes([285, 455, 280])
         root.addWidget(split)
 
         if self.queue_file.exists():
             self._load_queue_path(self.queue_file)
+        else:
+            self._ensure_default_account()
+            self._refresh_accounts_ui()
 
-    # ---------- Navegador Embutido / Sessão ----------
+    # ---------- Multi-Contas e Drivers Playwright ----------
 
-    def _session_dir(self) -> Path:
-        if self.profile is not None:
-            return self.profile.folder / "ig_browser"
-        return DEFAULT_SESSIONS_DIR / "default"
-
-    def _init_browser_widget(self, layout: QVBoxLayout) -> None:
-        if ig_poster_browser.has_qt_webengine():
-            try:
-                from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
-                from PySide6.QtWebEngineWidgets import QWebEngineView
-
-                class _PosterWebPage(QWebEnginePage):
-                    def __init__(self, prof, parent=None) -> None:
-                        super().__init__(prof, parent)
-                        self.next_file: str | None = None
-
-                    def chooseFiles(self, mode, old_files, accepted_mime_types):
-                        if self.next_file:
-                            f = self.next_file
-                            self.next_file = None
-                            return [f]
-                        return super().chooseFiles(mode, old_files, accepted_mime_types)
-
-                self._web_profile = QWebEngineProfile("InstagramPoster", self)
-                self._web_profile.setPersistentStoragePath(str(self._session_dir() / "qt_storage"))
-                self._web_profile.setCachePath(str(self._session_dir() / "qt_cache"))
-                self._web_profile.setPersistentCookiesPolicy(
-                    QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
-                )
-                self._web_view = QWebEngineView(self)
-                page = _PosterWebPage(self._web_profile, self._web_view)
-                self._web_view.setPage(page)
-                self._web_view.loadFinished.connect(self._on_web_load_finished)
-                self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
-                layout.addWidget(self._web_view, 1)
-                self._log("Navegador embutido QtWebEngine inicializado com sessão persistente.")
-                return
-            except Exception as exc:
-                self._log(f"Aviso: QtWebEngine indisponível ({exc}); usando Playwright persistente.")
-
-        info = QLabel(
-            "Sessão Persistente do Instagram (Chromium isolado)\n\n"
-            "Clique em '🌐 Abrir Instagram (Login)' acima para entrar na sua conta.\n"
-            "Os cookies e a sessão ficam salvos localmente para as próximas postagens."
-        )
-        info.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        info.setWordWrap(True)
-        info.setStyleSheet("color: #8E94A5; padding: 20px;")
-        layout.addWidget(info, 1)
-
-    def _get_driver(self) -> ig_poster_browser.PlaywrightInstagramDriver:
-        if self._driver is None:
-            self._driver = ig_poster_browser.PlaywrightInstagramDriver(
-                session_dir=self._session_dir(),
+    def _ensure_default_account(self) -> poster_queue.AccountConfig:
+        if not self.queue.accounts:
+            lbl = self.profile.name if self.profile is not None else "Principal"
+            acc = self.queue.add_account(
+                handle=lbl.lower().replace(" ", "_"),
+                label=lbl,
                 proxy_server=self.queue.config.proxy_server,
                 block_heavy_media=self.queue.config.block_heavy_media,
+                account_id="principal",
+            )
+            self._autosave()
+            return acc
+        return self.queue.accounts[0]
+
+    def _selected_account(self) -> poster_queue.AccountConfig:
+        row = self.accounts_list.currentRow()
+        if 0 <= row < len(self.queue.accounts):
+            return self.queue.accounts[row]
+        return self._ensure_default_account()
+
+    def _account_session_dir(self, account_id: str) -> Path:
+        aid = account_id or "principal"
+        if self.profile is not None:
+            dst = self.profile.get_account_session_dir(aid)
+            # Migração transparente da estrutura legada `ig_browser/` para `ig_accounts/principal/`
+            legacy = self.profile.folder / "ig_browser"
+            if aid == "principal" and legacy.exists() and not dst.exists():
+                try:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(legacy, dst, dirs_exist_ok=True)
+                    logger.info("Sessão legada ig_browser migrada para %s", dst)
+                except Exception as exc:
+                    logger.warning("Falha ao migrar ig_browser legado: %s", exc)
+            return dst
+        return DEFAULT_SESSIONS_DIR / aid
+
+    def _get_driver(self, account_id: str = "") -> ig_poster_browser.PlaywrightInstagramDriver:
+        acc = self.queue.get_account(account_id) if account_id else self._selected_account()
+        if acc is None:
+            acc = self._ensure_default_account()
+        aid = acc.account_id
+        drv = self._drivers.get(aid)
+        if drv is None:
+            proxy = (acc.proxy_server or self.queue.config.proxy_server or "").strip()
+            block_media = bool(acc.block_heavy_media if acc.block_heavy_media is not None else self.queue.config.block_heavy_media)
+            drv = ig_poster_browser.PlaywrightInstagramDriver(
+                session_dir=self._account_session_dir(aid),
+                proxy_server=proxy,
+                block_heavy_media=block_media,
                 headless=False,
             )
-        return self._driver
+            self._drivers[aid] = drv
+        return drv
+
+    def _close_all_drivers(self) -> None:
+        for aid, drv in list(self._drivers.items()):
+            try:
+                drv.close()
+            except Exception as exc:
+                logger.warning("Falha ao fechar driver Playwright da conta '%s': %s", aid, exc)
+        self._drivers.clear()
+
+    def _refresh_accounts_ui(self) -> None:
+        self._ensure_default_account()
+        cur_row = self.accounts_list.currentRow()
+        cur_flt = self.account_filter.currentData()
+
+        self.accounts_list.blockSignals(True)
+        self.accounts_list.clear()
+        status_icons = {"active": "🟢", "paused": "⏸", "checkpoint": "🔴"}
+        for acc in self.queue.accounts:
+            ic = status_icons.get(acc.status, "•")
+            last_txt = acc.last_posted_at[-8:] if acc.last_posted_at else "sem post"
+            pending_n = sum(
+                1
+                for it in self.queue.items
+                if it.assigned_account_id == acc.account_id and it.status in ("queued", "paused", "running")
+            )
+            self.accounts_list.addItem(
+                QListWidgetItem(f"{ic} {acc.label} (@{acc.handle or acc.account_id}) [{acc.status}] • {pending_n} fila • últ: {last_txt}")
+            )
+        self.accounts_list.blockSignals(False)
+        if 0 <= cur_row < len(self.queue.accounts):
+            self.accounts_list.setCurrentRow(cur_row)
+        elif self.queue.accounts:
+            self.accounts_list.setCurrentRow(0)
+
+        self.account_filter.blockSignals(True)
+        self.account_filter.clear()
+        self.account_filter.addItem("Todas as contas", "")
+        for acc in self.queue.accounts:
+            self.account_filter.addItem(f"{acc.label} (@{acc.handle or acc.account_id})", acc.account_id)
+        idx = self.account_filter.findData(cur_flt)
+        self.account_filter.setCurrentIndex(idx if idx >= 0 else 0)
+        self.account_filter.blockSignals(False)
+        self._on_select_account(self.accounts_list.currentRow())
+
+    def _on_select_account(self, row: int) -> None:
+        if 0 <= row < len(self.queue.accounts):
+            acc = self.queue.accounts[row]
+            self.session_lbl.setText(f"Sessão Playwright: {acc.label} (@{acc.handle or acc.account_id})")
+            self.btn_toggle_acc.setText("▶ Reativar" if acc.status != "active" else "⏸ Pausar")
+
+    def _add_account_dialog(self) -> None:
+        dlg = _AddAccountDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        acc = self.queue.add_account(
+            handle=dlg.handle_edit.text().strip(),
+            label=dlg.label_edit.text().strip(),
+            proxy_server=dlg.proxy_edit.text().strip(),
+            block_heavy_media=dlg.cb_block.isChecked(),
+        )
+        self.queue.distribute_pending(only_unassigned=True)
+        self._refresh_accounts_ui()
+        self._refresh_queue_list()
+        self._autosave()
+        self._log(f"Conta adicionada: {acc.label} (@{acc.handle}) — sessão isolada pronta.")
+
+    def _toggle_selected_account(self) -> None:
+        acc = self._selected_account()
+        new_st = "active" if acc.status != "active" else "paused"
+        self.queue.set_account_status(acc.account_id, new_st, redistribute=True)
+        self._refresh_accounts_ui()
+        self._refresh_queue_list()
+        self._autosave()
+        self._log(f"Conta {acc.label} alterada para '{new_st}'.")
+
+    def _remove_selected_account(self) -> None:
+        if len(self.queue.accounts) <= 1:
+            QMessageBox.information(self, "Conta única", "Mantenha ao menos 1 conta ativa no Postador.")
+            return
+        acc = self._selected_account()
+        drv = self._drivers.pop(acc.account_id, None)
+        if drv is not None:
+            drv.close()
+        self.queue.remove_account(acc.account_id, redistribute=True)
+        self._refresh_accounts_ui()
+        self._refresh_queue_list()
+        self._autosave()
+        self._log(f"Conta removida: {acc.label}. Itens pendentes redistribuídos.")
+
+    def _distribute_queue(self) -> None:
+        changed = self.queue.distribute_pending(only_unassigned=False)
+        self._refresh_accounts_ui()
+        self._refresh_queue_list()
+        self._autosave()
+        self._log(f"Fila redistribuída por menor carga entre contas ativas ({changed} item(ns) atualizado(s)).")
+
+    # ---------- Sessão Instagram (Playwright) ----------
 
     def _open_instagram(self) -> None:
-        if self._web_view is not None:
-            self._web_view.setUrl(QUrl(ig_poster_browser.IG_URL))
-            self._web_view.setFocus()
-            self._log("Instagram carregado no navegador embutido. Faça login na tela ao lado.")
-            return
         if not ig_poster_browser.has_playwright():
             QMessageBox.information(
                 self,
@@ -372,104 +540,57 @@ class PosterPage(QWidget):
                 "pip install playwright && playwright install chromium",
             )
             return
-        try:
-            self._get_driver().open_login()
-            self._log(f"Navegador aberto com perfil persistente em {self._session_dir()}")
-        except Exception as exc:
-            QMessageBox.warning(self, "Erro no navegador", str(exc))
+        acc = self._selected_account()
+        self._log(f"Abrindo Chromium persistente para {acc.label} em {self._account_session_dir(acc.account_id)}…")
+        ui_common.run_async_worker(
+            self.pool,
+            self._active_workers,
+            lambda: self._get_driver(acc.account_id).open_login(),
+            on_done=lambda _: self._log(f"Instagram aberto para {acc.label}. Conclua o login/2FA manualmente."),
+            on_error=lambda err: QMessageBox.warning(self, "Erro no navegador", err),
+        )
 
     def _check_session(self) -> None:
-        if self._web_view is not None:
-            import json as _json
-
-            js = """
-            (() => {
-                try {
-                    const url = location.href || '';
-                    const hasLoginForm = !!document.querySelector('input[name="username"], input[name="password"]');
-                    const hasNav = !!document.querySelector('svg[aria-label="New post"], svg[aria-label="Nova publicação"], svg[aria-label="Home"], svg[aria-label="Página inicial"], [aria-label="New post"], [aria-label="Nova publicação"]');
-                    const text = (document.body && document.body.innerText ? document.body.innerText.slice(0, 2000) : '');
-                    return JSON.stringify({ url, hasLoginForm, hasNav, text });
-                } catch (e) {
-                    return JSON.stringify({ error: String(e) });
-                }
-            })()
-            """
-
-            def _on_res(raw) -> None:
-                try:
-                    res = _json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
-                except Exception:
-                    res = {}
-                if not res or res.get("error"):
-                    self._set_session_badge("Erro", "bad")
-                    self._log(f"Não foi possível ler o estado da página: {res.get('error', raw)}")
-                    return
-                url = str(res.get("url", ""))
-                txt = str(res.get("text", ""))
-                ch = ig_poster_browser.detect_challenge(url, txt)
-                if res.get("hasLoginForm"):
-                    self._set_session_badge("Login pendente", "warn")
-                    self._log("Faça login no Instagram no navegador embutido.")
-                elif ch and not res.get("hasNav"):
-                    self._set_session_badge("Desafio/Login", "bad")
-                    self._log(ch)
-                elif res.get("hasNav") or ("instagram.com" in url and "/accounts/login" not in url):
-                    self._set_session_badge("Sessão ativa", "ok")
-                    self._log("Sessão ativa verificada no navegador embutido.")
-                    if (
-                        not self._auto_started
-                        and self.btn_start.isEnabled()
-                        and self.queue.next_pending() is not None
-                        and not self._posting_now
-                    ):
-                        self._auto_started = True
-                        self._log("Ligando fila automaticamente de acordo com o último vídeo postado...")
-                        self._start_queue()
-                else:
-                    self._set_session_badge("Login pendente", "warn")
-                    self._log("Aguardando login no Instagram.")
-
-            self._web_view.page().runJavaScript(js, _on_res)
-            return
-
         if not ig_poster_browser.has_playwright():
-            self._set_session_badge("Sem Playwright", "warn")
+            ui_common.set_status_badge(self.session_status_lbl, "Sem Playwright", "warn")
             return
-        try:
-            ok, msg = self._get_driver().check_session()
-            self._set_session_badge("Sessão ativa" if ok else "Login pendente", "ok" if ok else "warn")
-            self._log(msg)
-        except Exception as exc:
-            self._set_session_badge("Erro", "bad")
-            self._log(f"Erro ao verificar sessão: {exc}")
+        acc = self._selected_account()
+        ui_common.set_status_badge(self.session_status_lbl, "Verificando…", "warn")
 
-    def _set_session_badge(self, text: str, kind: str) -> None:
-        self.session_status_lbl.setText(text)
-        self.session_status_lbl.setObjectName(f"badge_{kind}")
-        self.session_status_lbl.style().unpolish(self.session_status_lbl)
-        self.session_status_lbl.style().polish(self.session_status_lbl)
+        def _done(res: tuple[bool, str]) -> None:
+            ok, msg = res
+            ui_common.set_status_badge(self.session_status_lbl, "Sessão ativa" if ok else "Login pendente", "ok" if ok else "warn")
+            self._log(f"[{acc.label}] {msg}")
+
+        def _err(err: str) -> None:
+            ui_common.set_status_badge(self.session_status_lbl, "Erro", "bad")
+            self._log(f"[{acc.label}] Erro ao verificar sessão: {err}")
+
+        ui_common.run_async_worker(
+            self.pool,
+            self._active_workers,
+            lambda: self._get_driver(acc.account_id).check_session(),
+            on_done=_done,
+            on_error=_err,
+        )
 
     # ---------- Perfil e Fila ----------
 
-    def _on_web_load_finished(self, ok: bool) -> None:
-        if ok and not self._auto_started:
-            QTimer.singleShot(1800, self._check_session)
-
     def set_profile(self, prof: profiles.ModelProfile | None) -> None:
         self.profile = prof
-        self._auto_started = False
+        self._close_all_drivers()
         if prof is not None:
-            self.session_lbl.setText(f"Sessão: {prof.name}")
             self.queue_file = prof.folder / "poster_queue.json"
         else:
-            self.session_lbl.setText("Sessão: padrão")
             self.queue_file = RAIZ / "edicoes" / "poster_queue.json"
-        if self._driver is not None:
-            self._driver.close()
-            self._driver = None
         if self.queue_file.exists():
             self._load_queue_path(self.queue_file)
+        else:
+            self.queue = poster_queue.PostQueue()
+            self._ensure_default_account()
+            self._sync_ui_from_config()
+            self._refresh_accounts_ui()
+            self._refresh_queue_list()
 
     def _add_videos(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
@@ -492,6 +613,7 @@ class PosterPage(QWidget):
         if not fresh:
             return 0
         added = self.queue.add_videos(fresh, caption=caption, first_comment=first_comment)
+        self._refresh_accounts_ui()
         self._refresh_queue_list()
         self._autosave()
         try:
@@ -503,8 +625,8 @@ class PosterPage(QWidget):
                 summary=f"+{len(added)} vídeo(s) anexado(s)",
                 source="postador",
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao emitir queue_updated no app_bus: %s", exc)
         return len(added)
 
     def stop_timers(self) -> None:
@@ -513,46 +635,16 @@ class PosterPage(QWidget):
             self._tick_timer.stop()
 
     def shutdown(self) -> None:
-        """Encerra driver Playwright, libera QWebEnginePage/Profile sem vazamento e salva fila."""
-        import app_logging
-
-        lg = app_logging.get_logger("poster_ui")
+        """Encerra drivers Playwright isolados e persiste fila atomicamente."""
         self.stop_timers()
         self._cancelled = True
         self._paused = True
         self._posting_now = False
-
-        if self._driver is not None:
-            try:
-                self._driver.close()
-            except Exception as exc:
-                lg.warning("Falha ao fechar driver Playwright do Postador: %s", exc)
-            self._driver = None
-
-        if self._web_view is not None:
-            try:
-                self._web_view.stop()
-                page = self._web_view.page()
-                # Desvincula QWebEnginePage antes de liberar QWebEngineProfile (evita leak Qt)
-                if page is not None:
-                    self._web_view.setPage(None)
-                    page.deleteLater()
-                self._web_view.deleteLater()
-            except Exception as exc:
-                lg.warning("Falha ao liberar QWebEngineView do Postador: %s", exc)
-            self._web_view = None
-
-        if self._web_profile is not None:
-            try:
-                self._web_profile.deleteLater()
-            except Exception as exc:
-                lg.warning("Falha ao liberar QWebEngineProfile do Postador: %s", exc)
-            self._web_profile = None
-
+        self._close_all_drivers()
         try:
             self._autosave()
         except Exception as exc:
-            lg.warning("Falha ao salvar fila do Postador no shutdown: %s", exc)
+            logger.warning("Falha ao salvar fila do Postador no shutdown: %s", exc)
 
     def _import_reelsproj(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -562,6 +654,8 @@ class PosterPage(QWidget):
             return
         try:
             added = self.queue.import_from_reelsproj(path)
+            self.queue.distribute_pending(only_unassigned=True)
+            self._refresh_accounts_ui()
             self._refresh_queue_list()
             self._autosave()
             self._log(f"{len(added)} vídeos importados de {Path(path).name}.")
@@ -582,40 +676,72 @@ class PosterPage(QWidget):
     def _load_queue_path(self, path: Path) -> None:
         try:
             self.queue = poster_queue.PostQueue.load(path)
+            self._ensure_default_account()
             self._sync_ui_from_config()
+            self._refresh_accounts_ui()
             self._refresh_queue_list()
-            self._log(f"Fila carregada ({len(self.queue.items)} itens).")
+            self._log(f"Fila carregada ({len(self.queue.items)} itens, {len(self.queue.accounts)} conta(s)).")
         except Exception as exc:
             self._log(f"Erro ao carregar fila: {exc}")
 
     def _autosave(self) -> None:
         try:
             self.queue.save(self.queue_file)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Falha no autosave da fila do Postador: %s", exc)
+
+    def _item_by_row(self, row: int) -> tuple[int, poster_queue.QueueItem | None]:
+        if 0 <= row < len(self._visible_indices):
+            real_idx = self._visible_indices[row]
+            if 0 <= real_idx < len(self.queue.items):
+                return real_idx, self.queue.items[real_idx]
+        return -1, None
 
     def _refresh_queue_list(self) -> None:
-        cur = self.queue_list.currentRow()
+        flt_acc = self.account_filter.currentData() or ""
+        cur_id = self._current_item_id
+        self.queue_list.blockSignals(True)
         self.queue_list.clear()
+        self._visible_indices.clear()
+
         icons = {"queued": "🕒", "running": "🚀", "posted": "✅", "failed": "❌", "paused": "⏸"}
-        for idx, it in enumerate(self.queue.items, 1):
+        selected_row = -1
+        for real_idx, it in enumerate(self.queue.items):
+            if flt_acc and it.assigned_account_id != flt_acc:
+                continue
+            self._visible_indices.append(real_idx)
             ic = icons.get(it.status, "•")
             name = Path(it.video_path).name if it.video_path else "(sem vídeo)"
+            acc = self.queue.get_account(it.assigned_account_id)
+            acc_tag = f"@{acc.handle or acc.account_id}" if acc is not None else "sem conta"
             extra = it.posted_at or it.scheduled_for or it.status
-            self.queue_list.addItem(QListWidgetItem(f"{ic} {idx}. {name}  [{it.status}]\n    {extra}"))
-        if 0 <= cur < len(self.queue.items):
-            self.queue_list.setCurrentRow(cur)
-        elif self.queue.items:
+            self.queue_list.addItem(
+                QListWidgetItem(f"{ic} {real_idx + 1}. {name}  [{it.status}] • {acc_tag}\n    {extra}")
+            )
+            if it.id == cur_id:
+                selected_row = len(self._visible_indices) - 1
+
+        self.queue_list.blockSignals(False)
+        if selected_row >= 0:
+            self.queue_list.setCurrentRow(selected_row)
+        elif self._visible_indices:
             self.queue_list.setCurrentRow(0)
+        else:
+            self._on_select_item(-1)
 
     def _on_select_item(self, row: int) -> None:
-        self._current_item_idx = row
-        if not (0 <= row < len(self.queue.items)):
+        _, it = self._item_by_row(row)
+        if it is None:
+            self._current_item_id = ""
+            self.cap_edit.blockSignals(True)
+            self.comment_edit.blockSignals(True)
             self.cap_edit.clear()
             self.comment_edit.clear()
             self.item_err_lbl.clear()
+            self.cap_edit.blockSignals(False)
+            self.comment_edit.blockSignals(False)
             return
-        it = self.queue.items[row]
+        self._current_item_id = it.id
         self.cap_edit.blockSignals(True)
         self.comment_edit.blockSignals(True)
         self.cap_edit.setPlainText(it.caption)
@@ -625,40 +751,50 @@ class PosterPage(QWidget):
         self.comment_edit.blockSignals(False)
 
     def _on_item_text_edited(self) -> None:
-        if not (0 <= self._current_item_idx < len(self.queue.items)):
+        _, it = self._item_by_row(self.queue_list.currentRow())
+        if it is None:
             return
-        it = self.queue.items[self._current_item_idx]
         it.caption = self.cap_edit.toPlainText()
         it.first_comment = self.comment_edit.text()
         self._autosave()
 
     def _move_up(self) -> None:
-        row = self.queue_list.currentRow()
-        new_r = self.queue.move_up(row)
+        real_idx, it = self._item_by_row(self.queue_list.currentRow())
+        if it is None:
+            return
+        self.queue.move_up(real_idx)
         self._refresh_queue_list()
-        self.queue_list.setCurrentRow(new_r)
         self._autosave()
 
     def _move_down(self) -> None:
-        row = self.queue_list.currentRow()
-        new_r = self.queue.move_down(row)
+        real_idx, it = self._item_by_row(self.queue_list.currentRow())
+        if it is None:
+            return
+        self.queue.move_down(real_idx)
         self._refresh_queue_list()
-        self.queue_list.setCurrentRow(new_r)
         self._autosave()
 
     def _duplicate_item(self) -> None:
-        row = self.queue_list.currentRow()
-        if self.queue.duplicate(row) is not None:
+        real_idx, it = self._item_by_row(self.queue_list.currentRow())
+        if it is None:
+            return
+        dup = self.queue.duplicate(real_idx)
+        if dup is not None:
+            self._current_item_id = dup.id
             self._refresh_queue_list()
-            self.queue_list.setCurrentRow(row + 1)
             self._autosave()
 
     def _remove_item(self) -> None:
-        row = self.queue_list.currentRow()
-        if 0 <= row < len(self.queue.items):
-            self.queue.remove(row)
-            self._refresh_queue_list()
-            self._autosave()
+        real_idx, it = self._item_by_row(self.queue_list.currentRow())
+        if it is None:
+            return
+        if it.status == "running":
+            QMessageBox.information(self, "Item em execução", "Não é possível remover um item que está sendo publicado.")
+            return
+        self.queue.remove(real_idx)
+        self._refresh_accounts_ui()
+        self._refresh_queue_list()
+        self._autosave()
 
     # ---------- Config & Scheduler ----------
 
@@ -675,8 +811,11 @@ class PosterPage(QWidget):
 
     def _sync_ui_from_config(self) -> None:
         cfg = self.queue.config
-        for w in (self.spin_min, self.spin_max, self.spin_jit, self.spin_retries,
-                  self.cb_pause_chal, self.cb_block_media, self.proxy_edit):
+        widgets = (
+            self.spin_min, self.spin_max, self.spin_jit, self.spin_retries,
+            self.cb_pause_chal, self.cb_block_media, self.proxy_edit,
+        )
+        for w in widgets:
             w.blockSignals(True)
         self.spin_min.setValue(cfg.min_interval_minutes)
         self.spin_max.setValue(cfg.max_interval_minutes)
@@ -685,139 +824,16 @@ class PosterPage(QWidget):
         self.cb_pause_chal.setChecked(cfg.pause_on_challenge)
         self.cb_block_media.setChecked(cfg.block_heavy_media)
         self.proxy_edit.setText(cfg.proxy_server)
-        for w in (self.spin_min, self.spin_max, self.spin_jit, self.spin_retries,
-                  self.cb_pause_chal, self.cb_block_media, self.proxy_edit):
+        for w in widgets:
             w.blockSignals(False)
 
     def _set_worker_state(self, state: str, kind: str = "neutral") -> None:
         self._state = state
-        self.worker_badge.setText(state)
-        self.worker_badge.setObjectName(f"badge_{kind}")
-        self.worker_badge.style().unpolish(self.worker_badge)
-        self.worker_badge.style().polish(self.worker_badge)
+        ui_common.set_status_badge(self.worker_badge, state, kind)
 
     def _log(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
         self.log_view.appendPlainText(f"[{ts}] {msg}")
-
-    def _start_queue(self) -> None:
-        if self.queue.next_pending() is None:
-            QMessageBox.information(self, "Fila vazia", "Não há vídeos pendentes na fila.")
-            return
-        self._cancelled = False
-        self._paused = False
-        self.btn_start.setEnabled(False)
-        self.btn_pause.setEnabled(True)
-        self.btn_pause.setText("⏸  Pausar")
-        self.btn_cancel.setEnabled(True)
-        if getattr(self, "_web_view", None) is not None:
-            self._check_ig_last_post_then_schedule()
-        else:
-            self._schedule_or_finish()
-
-    def _check_ig_last_post_then_schedule(self) -> None:
-        page = self._web_view.page()
-        self._set_worker_state("Verificando último post...", "warn")
-        self._log("Verificando horário do último post no Instagram...")
-
-        js_go_profile = """
-        (() => {
-            const prof = document.querySelector(
-                'a[role="link"] svg[aria-label="Perfil" i], ' +
-                'a[role="link"] svg[aria-label="Profile" i], ' +
-                'a[role="link"] img[alt*="Foto do perfil" i], ' +
-                'a[role="link"] img[alt*="profile picture" i]'
-            );
-            if (prof) {
-                const a = prof.closest('a');
-                if (a) { a.click(); return true; }
-            }
-            for (const a of document.querySelectorAll('a[role="link"]')) {
-                const t = (a.innerText || '').trim().toLowerCase();
-                if (t === 'perfil' || t === 'profile') { a.click(); return true; }
-            }
-            return false;
-        })()
-        """
-
-        def _after_profile(ok) -> None:
-            if self._cancelled:
-                self._finish_queue("Idle")
-                return
-            if not ok:
-                self._log("Não foi possível abrir o perfil para checar o último post; usando registro local.")
-                self._schedule_or_finish()
-                return
-
-            def _open_latest_post() -> None:
-                if self._cancelled:
-                    self._finish_queue("Idle")
-                    return
-                js_open = """
-                (() => {
-                    const post = document.querySelector('a[href*="/reel/"], a[href*="/p/"]');
-                    if (post) { post.click(); return true; }
-                    return false;
-                })()
-                """
-
-                def _after_open(found_post) -> None:
-                    if self._cancelled:
-                        self._finish_queue("Idle")
-                        return
-                    if not found_post:
-                        self._log("Nenhum post anterior encontrado no perfil.")
-                        self._schedule_or_finish()
-                        return
-
-                    def _read_time() -> None:
-                        if self._cancelled:
-                            self._finish_queue("Idle")
-                            return
-                        js_time = """
-                        (() => {
-                            const t = document.querySelector('time[datetime]');
-                            const iso = t ? (t.getAttribute('datetime') || '') : '';
-                            const closeBtn = document.querySelector(
-                                'svg[aria-label="Fechar" i], svg[aria-label="Close" i], ' +
-                                'button[aria-label="Fechar" i], button[aria-label="Close" i]'
-                            );
-                            if (closeBtn) {
-                                const btn = closeBtn.closest('button,div[role="button"]') || closeBtn;
-                                btn.click();
-                            }
-                            return iso;
-                        })()
-                        """
-
-                        def _after_time(iso_str) -> None:
-                            if isinstance(iso_str, str) and iso_str.strip():
-                                try:
-                                    dt_utc = datetime.fromisoformat(iso_str.strip().replace("Z", "+00:00"))
-                                    dt_local = dt_utc.astimezone().replace(tzinfo=None)
-                                    cur_local = self.queue.get_last_posted_at()
-                                    if cur_local is None or dt_local > cur_local:
-                                        self.queue.last_posted_at = dt_local.isoformat(timespec="seconds")
-                                        self._autosave()
-                                    mins = max(0, int((datetime.now() - dt_local).total_seconds() // 60))
-                                    self._log(
-                                        f"Último post no Instagram: {dt_local.strftime('%d/%m %H:%M')} (há {mins} min)."
-                                    )
-                                except Exception:
-                                    self._log("Não foi possível interpretar a data do último post.")
-                            else:
-                                self._log("Data do último post não encontrada na página; usando registro local.")
-                            QTimer.singleShot(500, self._schedule_or_finish)
-
-                        page.runJavaScript(js_time, _after_time)
-
-                    QTimer.singleShot(2200, _read_time)
-
-                page.runJavaScript(js_open, _after_open)
-
-            QTimer.singleShot(2200, _open_latest_post)
-
-        page.runJavaScript(js_go_profile, _after_profile)
 
     def _apply_comment_to_all(self) -> None:
         if not self.queue.items:
@@ -839,18 +855,7 @@ class PosterPage(QWidget):
         ]
         self._log("⏳ Otimizando legendas e 1º comentários com Gemini…")
 
-        def _work() -> dict:
-            return gemini_helper.optimize_poster_queue(prof, items_data)
-
-        w = ui_common.Worker(_work)
-        self._active_workers.append(w)
-
-        def _cleanup() -> None:
-            if w in self._active_workers:
-                self._active_workers.remove(w)
-
         def _done(res: dict) -> None:
-            _cleanup()
             updated = 0
             for entry in res.get("items") or []:
                 try:
@@ -863,7 +868,7 @@ class PosterPage(QWidget):
                     if entry.get("first_comment"):
                         self.queue.items[idx].first_comment = str(entry["first_comment"])
                     updated += 1
-            self._on_select_item(self._current_item_idx)
+            self._on_select_item(self.queue_list.currentRow())
             self._refresh_queue_list()
             self._autosave()
             self._log(f"✓ Gemini otimizou {updated} itens da fila.")
@@ -871,41 +876,106 @@ class PosterPage(QWidget):
             if dicas:
                 QMessageBox.information(self, "Otimização Gemini", f"✓ {updated} itens otimizados.\n\nDicas:\n• {dicas}")
 
-        def _fail(err: str) -> None:
-            _cleanup()
-            self._log(f"Erro Gemini: {err}")
-            QMessageBox.warning(self, "Gemini", err)
+        ui_common.run_async_worker(
+            self.pool,
+            self._active_workers,
+            lambda: gemini_helper.optimize_poster_queue(prof, items_data),
+            on_done=_done,
+            on_error=lambda err: (self._log(f"Erro Gemini: {err}"), QMessageBox.warning(self, "Gemini", err)),
+        )
 
-        w.signals.done.connect(_done)
-        w.signals.failed.connect(_fail)
-        self.pool.start(w)
+    def _pick_ready_account(self) -> poster_queue.AccountConfig | None:
+        actives = self.queue.active_accounts()
+        if not actives:
+            return None
+        # Prioriza conta ativa que tenha item pendente atribuído (ou menor carga)
+        for acc in actives:
+            if self.queue.next_pending(account_id=acc.account_id) is not None:
+                return acc
+        return actives[0]
+
+    def _start_queue(self) -> None:
+        self._ensure_default_account()
+        if not self.queue.active_accounts():
+            QMessageBox.warning(self, "Sem contas ativas", "Reative ao menos uma conta antes de iniciar a fila.")
+            return
+        self.queue.distribute_pending(only_unassigned=True)
+        self._refresh_accounts_ui()
+        self._refresh_queue_list()
+        if self.queue.next_pending() is None:
+            QMessageBox.information(self, "Fila vazia", "Não há vídeos pendentes na fila.")
+            return
+        self._cancelled = False
+        self._paused = False
+        self.btn_start.setEnabled(False)
+        self.btn_pause.setEnabled(True)
+        self.btn_pause.setText("⏸  Pausar")
+        self.btn_cancel.setEnabled(True)
+
+        if ig_poster_browser.has_playwright():
+            acc = self._pick_ready_account() or self._selected_account()
+            self._set_worker_state("Verificando último post…", "warn")
+            self._log(f"[{acc.label}] Verificando horário do último post no Instagram via Playwright…")
+
+            def _after_check(dt_local) -> None:
+                if self._cancelled:
+                    self._finish_queue("Idle")
+                    return
+                if dt_local is not None:
+                    iso = dt_local.isoformat(timespec="seconds")
+                    cur_local = self.queue.get_last_posted_at(account_id=acc.account_id)
+                    if cur_local is None or dt_local > cur_local:
+                        acc.last_posted_at = iso
+                        self.queue.last_posted_at = iso
+                        self._autosave()
+                    mins = max(0, int((datetime.now() - dt_local).total_seconds() // 60))
+                    self._log(f"[{acc.label}] Último post no Instagram: {dt_local.strftime('%d/%m %H:%M')} (há {mins} min).")
+                else:
+                    self._log(f"[{acc.label}] Usando registro local de último post.")
+                self._schedule_or_finish()
+
+            ui_common.run_async_worker(
+                self.pool,
+                self._active_workers,
+                lambda: self._get_driver(acc.account_id).get_last_post_time(),
+                on_done=_after_check,
+                on_error=lambda err: (self._log(f"Aviso ao checar último post ({err}); seguindo com registro local."), self._schedule_or_finish()),
+            )
+        else:
+            self._schedule_or_finish()
 
     def _schedule_or_finish(self) -> None:
         if self._cancelled:
             self._finish_queue("Idle")
             return
-        nxt = self.queue.next_pending()
+        acc = self._pick_ready_account()
+        if acc is None:
+            self._finish_queue("Pausado")
+            self._log("⚠ Nenhuma conta ativa disponível para postagem.")
+            return
+        nxt = self.queue.next_pending(account_id=acc.account_id)
         if nxt is None:
             self._finish_queue("Idle")
             self._log("Todos os vídeos da fila foram processados.")
             return
-        overdue, elapsed_min = self.queue.is_overdue_for_post()
+        overdue, elapsed_min = self.queue.is_overdue_for_post(account_id=acc.account_id)
         if overdue:
             self._log(
-                f"⏰ Último post foi há {elapsed_min} min (≥ máx {self.queue.config.max_interval_minutes} min). "
-                f"Postando 1 Reels imediatamente ({Path(nxt.video_path).name})!"
+                f"⏰ [{acc.label}] Último post foi há {elapsed_min} min (≥ máx {self.queue.config.max_interval_minutes} min). "
+                f"Postando imediatamente ({Path(nxt.video_path).name})!"
             )
-            self._post_next_now(schedule_after=True)
+            self._post_next_now(schedule_after=True, account_id=acc.account_id)
             return
-        nxt, delay = self.queue.schedule_next_item()
+        nxt, delay = self.queue.schedule_next_item(account_id=acc.account_id)
         if nxt is None:
             self._finish_queue("Idle")
             return
         self._countdown_sec = delay
         self._set_worker_state("Aguardando janela", "warn")
+        self._refresh_accounts_ui()
         self._refresh_queue_list()
         self._autosave()
-        self._log(f"Próximo agendado ({Path(nxt.video_path).name}) em {delay // 60}m {delay % 60}s.")
+        self._log(f"[{acc.label}] Próximo agendado ({Path(nxt.video_path).name}) em {delay // 60}m {delay % 60}s.")
         if not self._tick_timer.isActive():
             self._tick_timer.start()
 
@@ -947,12 +1017,8 @@ class PosterPage(QWidget):
         self.btn_pause.setEnabled(False)
         self.btn_cancel.setEnabled(False)
 
-    def _post_next_now(self, schedule_after: bool = False) -> None:
+    def _post_next_now(self, schedule_after: bool = False, account_id: str = "") -> None:
         if self._posting_now:
-            return
-        nxt = self.queue.next_pending()
-        if nxt is None:
-            QMessageBox.information(self, "Sem pendentes", "Não há vídeos pendentes na fila.")
             return
         if not ig_poster_browser.has_playwright():
             QMessageBox.warning(
@@ -963,18 +1029,24 @@ class PosterPage(QWidget):
             )
             return
 
+        acc = self.queue.get_account(account_id) if account_id else (self._pick_ready_account() or self._selected_account())
+        if acc is None or acc.status != "active":
+            QMessageBox.warning(self, "Sem conta ativa", "Nenhuma conta ativa disponível para postagem.")
+            return
+
+        nxt = self.queue.claim_next_for_account(acc.account_id)
+        if nxt is None:
+            QMessageBox.information(self, "Sem pendentes", "Não há vídeos pendentes disponíveis para esta conta.")
+            return
+
         self._posting_now = True
-        nxt.status = "running"
-        nxt.error_log = ""
-        self._set_worker_state("Fazendo upload", "warn")
+        claim_tok = nxt.claim_token
+        self._set_worker_state(f"Fazendo upload ({acc.label})", "warn")
+        self._refresh_accounts_ui()
         self._refresh_queue_list()
         self._autosave()
 
-        if self._web_view is not None:
-            self._post_via_qtwebengine(nxt, schedule_after=schedule_after)
-            return
-
-        driver = self._get_driver()
+        driver = self._get_driver(acc.account_id)
         cfg = self.queue.config
         logs: list[str] = []
 
@@ -988,22 +1060,13 @@ class PosterPage(QWidget):
             )
             return datetime.now().isoformat(timespec="seconds")
 
-        w = ui_common.Worker(_work)
-        self._active_workers.append(w)
-
-        def _cleanup() -> None:
-            if w in self._active_workers:
-                self._active_workers.remove(w)
-            self._posting_now = False
-
         def _done(ts: str) -> None:
-            _cleanup()
+            self._posting_now = False
             for msg in logs:
-                self._log(msg)
-            nxt.status = "posted"
-            nxt.posted_at = ts
-            self.queue.last_posted_at = ts
-            self._log(f"✓ Publicado: {Path(nxt.video_path).name}")
+                self._log(f"[{acc.label}] {msg}")
+            self.queue.release_claim(nxt.id, claim_tok, "posted", posted_at=ts)
+            self._log(f"✓ [{acc.label}] Publicado: {Path(nxt.video_path).name}")
+            self._refresh_accounts_ui()
             self._refresh_queue_list()
             self._autosave()
             if schedule_after and not self._cancelled and not self._paused:
@@ -1012,588 +1075,32 @@ class PosterPage(QWidget):
                 self._set_worker_state("Idle", "ok")
 
         def _fail(err: str) -> None:
-            _cleanup()
+            self._posting_now = False
             for msg in logs:
-                self._log(msg)
+                self._log(f"[{acc.label}] {msg}")
             is_challenge = any(k in err.lower() for k in ("checkpoint", "login", "2fa", "bloqueio", "desafio", "sessão"))
             if is_challenge and cfg.pause_on_challenge:
-                nxt.status = "paused"
-                nxt.error_log = err
-                self._paused = True
-                self._set_worker_state("Pausado", "bad")
-                self.btn_pause.setEnabled(True)
-                self.btn_pause.setText("▶  Retomar")
-                self._log(f"⚠ Pausado automaticamente: {err}")
-                QMessageBox.warning(self, "Desafio / Login no Instagram", err)
+                self.queue.release_claim(nxt.id, claim_tok, "paused", error_log=err)
+                # Pausa APENAS a conta afetada e redistribui pendentes para outras contas ativas
+                self.queue.set_account_status(acc.account_id, "checkpoint", redistribute=True)
+                self._log(f"⚠ Conta {acc.label} marcada como checkpoint e pausada: {err}")
+                if self.queue.active_accounts() and schedule_after and not self._cancelled:
+                    self._log("↪ Outras contas ativas continuam operando com itens redistribuídos.")
+                    self._schedule_or_finish()
+                else:
+                    self._paused = True
+                    self._set_worker_state("Checkpoint", "bad")
+                    self.btn_pause.setEnabled(True)
+                    self.btn_pause.setText("▶  Retomar")
+                    QMessageBox.warning(self, f"Desafio / Login ({acc.label})", err)
             else:
-                nxt.status = "failed"
-                nxt.error_log = err
+                self.queue.release_claim(nxt.id, claim_tok, "failed", error_log=err)
                 self._set_worker_state("Erro", "bad")
-                self._log(f"✗ Falha em {Path(nxt.video_path).name}: {err}")
+                self._log(f"✗ [{acc.label}] Falha em {Path(nxt.video_path).name}: {err}")
                 if schedule_after and not cfg.pause_on_error and not self._cancelled:
                     self._schedule_or_finish()
+            self._refresh_accounts_ui()
             self._refresh_queue_list()
             self._autosave()
 
-        w.signals.done.connect(_done)
-        w.signals.failed.connect(_fail)
-        self.pool.start(w)
-
-    def _post_via_qtwebengine(self, nxt: poster_queue.QueueItem, schedule_after: bool = False) -> None:
-        import json as _json
-
-        page = self._web_view.page()
-        vpath = Path(nxt.video_path)
-        if not vpath.is_file():
-            self._posting_now = False
-            nxt.status = "failed"
-            nxt.error_log = f"Arquivo não encontrado: {nxt.video_path}"
-            self._set_worker_state("Erro", "bad")
-            self._refresh_queue_list()
-            self._autosave()
-            return
-
-        self._log(f"Iniciando upload no navegador embutido: {vpath.name}")
-        page.next_file = str(vpath)
-
-        def _finish_ok() -> None:
-            self._posting_now = False
-            nxt.status = "posted"
-            nxt.posted_at = datetime.now().isoformat(timespec="seconds")
-            self.queue.last_posted_at = nxt.posted_at
-            self._log(f"✓ Publicado: {vpath.name}")
-            self._refresh_queue_list()
-            self._autosave()
-            if schedule_after and not self._cancelled and not self._paused:
-                self._schedule_or_finish()
-            else:
-                self._set_worker_state("Idle", "ok")
-
-        def _finish_err(err: str, is_chal: bool = False) -> None:
-            self._posting_now = False
-            page.next_file = None
-            if is_chal and self.queue.config.pause_on_challenge:
-                nxt.status = "paused"
-                nxt.error_log = err
-                self._paused = True
-                self._set_worker_state("Pausado", "bad")
-                self.btn_pause.setEnabled(True)
-                self.btn_pause.setText("▶  Retomar")
-                self._log(f"⚠ Pausado automaticamente: {err}")
-                QMessageBox.warning(self, "Desafio / Login no Instagram", err)
-            else:
-                nxt.status = "failed"
-                nxt.error_log = err
-                self._set_worker_state("Erro", "bad")
-                self._log(f"✗ Falha em {vpath.name}: {err}")
-                if schedule_after and not self.queue.config.pause_on_error and not self._cancelled:
-                    self._schedule_or_finish()
-            self._refresh_queue_list()
-            self._autosave()
-
-        # Passo 1: clicar em Criar / Nova publicação
-        js_create = """
-        (() => {
-            const sels = [
-                'svg[aria-label="New post"]', 'svg[aria-label="Nova publicação"]',
-                '[aria-label="New post"]', '[aria-label="Nova publicação"]'
-            ];
-            for (const s of sels) {
-                const el = document.querySelector(s);
-                if (el) { (el.closest('a,button,div[role="button"]') || el).click(); return true; }
-            }
-            for (const el of document.querySelectorAll('a,span,div[role="button"]')) {
-                const t = (el.innerText || '').trim();
-                if (t === 'Criar' || t === 'Create') { el.click(); return true; }
-            }
-            return false;
-        })()
-        """
-
-        def _send_trusted_click(x: float, y: float) -> None:
-            from PySide6.QtCore import QEvent, QPointF
-            from PySide6.QtGui import QMouseEvent
-            from PySide6.QtWidgets import QApplication
-
-            target = self._web_view.focusProxy() or self._web_view
-            pt = QPointF(x, y)
-            g_pt = QPointF(target.mapToGlobal(pt.toPoint()))
-            for ev_type, btn_state in (
-                (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
-                (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton),
-            ):
-                ev = QMouseEvent(
-                    ev_type, pt, g_pt,
-                    Qt.MouseButton.LeftButton, btn_state, Qt.KeyboardModifier.NoModifier,
-                )
-                QApplication.sendEvent(target, ev)
-
-        def _step_select_file(attempts: int = 0) -> None:
-            js_file = """
-            (() => {
-                try {
-                    const dlg = document.querySelector('[role="dialog"]') || document;
-                    for (const el of dlg.querySelectorAll('button,div[role="button"]')) {
-                        const t = (el.innerText || '').trim().toLowerCase();
-                        if (
-                            t.includes('selecionar no computador') ||
-                            t.includes('selecionar do computador') ||
-                            t.includes('select from computer') ||
-                            t.includes('selecionar arquivo') ||
-                            t.includes('select file')
-                        ) {
-                            const r = el.getBoundingClientRect();
-                            if (r.width > 0 && r.height > 0) {
-                                return JSON.stringify({ action: 'click_coords', x: r.left + r.width / 2, y: r.top + r.height / 2 });
-                            }
-                        }
-                    }
-                    for (const el of document.querySelectorAll('span,a,button,div[role="button"]')) {
-                        const t = (el.innerText || '').trim().toLowerCase();
-                        if (t === 'publicação' || t === 'post' || t === 'reel') {
-                            const r = el.getBoundingClientRect();
-                            if (r.width > 0 && r.height > 0) {
-                                el.click();
-                                return JSON.stringify({ action: 'submenu' });
-                            }
-                        }
-                    }
-                    const btns = Array.from(dlg.querySelectorAll('button')).filter(b => {
-                        const t = (b.innerText || '').trim().toLowerCase();
-                        const r = b.getBoundingClientRect();
-                        return r.width > 60 && r.height > 20 && t && !t.includes('fechar') && !t.includes('close');
-                    });
-                    if (btns.length > 0) {
-                        const r = btns[0].getBoundingClientRect();
-                        return JSON.stringify({ action: 'click_coords', x: r.left + r.width / 2, y: r.top + r.height / 2 });
-                    }
-                    return JSON.stringify({ action: 'not_found' });
-                } catch (e) {
-                    return JSON.stringify({ action: 'error', err: String(e) });
-                }
-            })()
-            """
-
-            def _on_file_pos(raw) -> None:
-                try:
-                    res = _json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
-                except Exception:
-                    res = {}
-                act = res.get("action")
-                if act == "submenu" and attempts < 3:
-                    QTimer.singleShot(900, lambda: _step_select_file(attempts + 1))
-                    return
-                if act == "click_coords":
-                    _send_trusted_click(float(res["x"]), float(res["y"]))
-                    QTimer.singleShot(3500, lambda: _step_set_original(0))
-                    return
-                if attempts < 4:
-                    QTimer.singleShot(1000, lambda: _step_select_file(attempts + 1))
-                else:
-                    _finish_err("Botão 'Selecionar no/do computador' não encontrado no modal.")
-
-            page.runJavaScript(js_file, _on_file_pos)
-
-        def _step_set_original(tries: int) -> None:
-            if self._cancelled:
-                _finish_err("Cancelado pelo usuário.")
-                return
-            js_crop = """
-            (() => {
-                try {
-                    const dlg = document.querySelector('[role="dialog"]') || document;
-                    for (const b of dlg.querySelectorAll('button,div[role="button"]')) {
-                        const t = (b.innerText || '').trim();
-                        if (t === 'OK' || t === 'Ok') { b.click(); return 'ok_modal'; }
-                    }
-                    // Se o menu de proporção já estiver aberto, clica em "Original"
-                    for (const el of document.querySelectorAll('span,button,div[role="button"],div[role="menuitem"]')) {
-                        const t = (el.innerText || '').trim().toLowerCase();
-                        if (t === 'original') {
-                            const r = el.getBoundingClientRect();
-                            if (r.width > 0 && r.height > 0) {
-                                el.click();
-                                return 'picked_original';
-                            }
-                        }
-                    }
-                    // Caso contrário, abre o botão de corte/proporção ("Selecionar corte" / "Select crop")
-                    const cropSels = [
-                        'svg[aria-label="Selecionar corte"]',
-                        'svg[aria-label="Select crop"]',
-                        '[aria-label*="corte" i]',
-                        '[aria-label*="crop" i]',
-                        'svg[aria-label*="proporção" i]'
-                    ];
-                    for (const s of cropSels) {
-                        const el = dlg.querySelector(s);
-                        if (el) {
-                            (el.closest('button,div[role="button"]') || el).click();
-                            return 'opened_crop';
-                        }
-                    }
-                    // Verifica se já está na tela de corte ("Avançar" visível) aguardando carregar
-                    for (const b of dlg.querySelectorAll('button,div[role="button"]')) {
-                        const t = (b.innerText || '').trim();
-                        if (t === 'Avançar' || t === 'Next') return 'waiting_crop_btn';
-                    }
-                    return 'not_ready';
-                } catch (e) {
-                    return 'error';
-                }
-            })()
-            """
-
-            def _after_crop(res) -> None:
-                if res == "picked_original":
-                    self._log("Proporção 'Original' selecionada.")
-                    QTimer.singleShot(800, lambda: _step_next(0))
-                elif res in ("ok_modal", "opened_crop") and tries < 6:
-                    QTimer.singleShot(900, lambda: _step_set_original(tries + 1))
-                elif res == "waiting_crop_btn" and tries < 3:
-                    QTimer.singleShot(1000, lambda: _step_set_original(tries + 1))
-                elif res == "not_ready" and tries < 6:
-                    QTimer.singleShot(1200, lambda: _step_set_original(tries + 1))
-                else:
-                    _step_next(0)
-
-            page.runJavaScript(js_crop, _after_crop)
-
-        def _step_next(tries: int) -> None:
-            if self._cancelled:
-                _finish_err("Cancelado pelo usuário.")
-                return
-            js_next = """
-            (() => {
-                for (const b of document.querySelectorAll('button,div[role="button"]')) {
-                    const t = (b.innerText || '').trim();
-                    if (t === 'OK' || t === 'Ok') { b.click(); return 'next'; }
-                }
-                for (const b of document.querySelectorAll('button,div[role="button"]')) {
-                    const t = (b.innerText || '').trim();
-                    if (t === 'Avançar' || t === 'Next') { b.click(); return 'next'; }
-                }
-                for (const b of document.querySelectorAll('button,div[role="button"]')) {
-                    const t = (b.innerText || '').trim();
-                    if (t === 'Compartilhar' || t === 'Share') { return 'ready_share'; }
-                }
-                return 'none';
-            })()
-            """
-
-            def _after_next(res) -> None:
-                if res == "next" and tries < 8:
-                    QTimer.singleShot(1800, lambda: _step_next(tries + 1))
-                elif res == "ready_share":
-                    _step_caption_and_share()
-                elif tries < 8:
-                    QTimer.singleShot(1500, lambda: _step_next(tries + 1))
-                else:
-                    _finish_err("Não foi possível avançar para a tela de legenda/compartilhar.")
-
-            page.runJavaScript(js_next, _after_next)
-
-        def _insert_text_with_fallback(text: str, box_selector_js: str, on_done) -> None:
-            text_json = _json.dumps(text)
-            js_find_box = f"""
-            (() => {{
-                {box_selector_js}
-                if (!box) return JSON.stringify({{found: false}});
-                box.scrollIntoView({{block: 'center'}});
-                const r = box.getBoundingClientRect();
-                return JSON.stringify({{
-                    found: true,
-                    x: r.left + r.width / 2,
-                    y: r.top + r.height / 2,
-                    tag: box.tagName
-                }});
-            }})()
-            """
-
-            def _after_find(raw) -> None:
-                try:
-                    info = _json.loads(raw) if isinstance(raw, str) else {}
-                except Exception:
-                    info = {}
-                if not info.get("found"):
-                    on_done(False)
-                    return
-
-                _send_trusted_click(float(info["x"]), float(info["y"]))
-
-                def _do_insert() -> None:
-                    js_ins = f"""
-                    (() => {{
-                        {box_selector_js}
-                        if (!box) return JSON.stringify({{ok: false, val: ''}});
-                        const txt = {text_json};
-                        box.focus();
-                        if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {{
-                            const proto = box.tagName === 'TEXTAREA'
-                                ? window.HTMLTextAreaElement.prototype
-                                : window.HTMLInputElement.prototype;
-                            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-                            if (setter) setter.call(box, txt);
-                            else box.value = txt;
-                            box.dispatchEvent(new InputEvent('input', {{bubbles: true, data: txt, inputType: 'insertText'}}));
-                            box.dispatchEvent(new Event('change', {{bubbles: true}}));
-                            return JSON.stringify({{ok: (box.value || '').trim().length > 0, val: (box.value || '').trim()}});
-                        }}
-                        try {{
-                            const sel = window.getSelection();
-                            const range = document.createRange();
-                            range.selectNodeContents(box);
-                            sel.removeAllRanges();
-                            sel.addRange(range);
-                        }} catch (e) {{}}
-                        document.execCommand('insertText', false, txt);
-                        box.dispatchEvent(new InputEvent('input', {{bubbles: true, data: txt, inputType: 'insertText'}}));
-                        const cur = (box.innerText || box.textContent || '').trim();
-                        return JSON.stringify({{ok: cur.length > 0, val: cur}});
-                    }})()
-                    """
-
-                    def _after_ins(res_raw) -> None:
-                        try:
-                            res = _json.loads(res_raw) if isinstance(res_raw, str) else {}
-                        except Exception:
-                            res = {}
-                        if res.get("ok"):
-                            on_done(True)
-                            return
-                        # Fallback: trusted Ctrl+V paste via clipboard + QKeyEvent
-                        try:
-                            from PySide6.QtWidgets import QApplication
-                            from PySide6.QtGui import QKeyEvent
-                            from PySide6.QtCore import Qt, QEvent
-                            cb = QApplication.clipboard()
-                            if cb is not None:
-                                cb.setText(text)
-                            target = self._web_view.focusProxy() or self._web_view
-                            ev_p = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, "v")
-                            ev_r = QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier, "v")
-                            QApplication.postEvent(target, ev_p)
-                            QApplication.postEvent(target, ev_r)
-                        except Exception:
-                            pass
-                        QTimer.singleShot(350, lambda: on_done(True))
-
-                    page.runJavaScript(js_ins, _after_ins)
-
-                QTimer.singleShot(280, _do_insert)
-
-            page.runJavaScript(js_find_box, _after_find)
-
-        def _step_caption_and_share() -> None:
-            self._set_worker_state("Publicando", "warn")
-
-            def _click_share() -> None:
-                js_share = """
-                (() => {
-                    for (const b of document.querySelectorAll('button,div[role="button"]')) {
-                        const t = (b.innerText || '').trim();
-                        if (t === 'Compartilhar' || t === 'Share') {
-                            const r = b.getBoundingClientRect();
-                            if (r.width > 0 && r.height > 0) {
-                                b.click();
-                                return JSON.stringify({ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2});
-                            }
-                        }
-                    }
-                    return JSON.stringify({ok: false});
-                })()
-                """
-
-                def _after_share(raw) -> None:
-                    try:
-                        info = _json.loads(raw) if isinstance(raw, str) else {}
-                    except Exception:
-                        info = {}
-                    if info.get("ok") and info.get("x") is not None:
-                        _send_trusted_click(float(info["x"]), float(info["y"]))
-                    QTimer.singleShot(4000, lambda: _wait_done(0))
-
-                page.runJavaScript(js_share, _after_share)
-
-            cap_text = (nxt.caption or "").strip()
-            if not cap_text:
-                _click_share()
-                return
-
-            cap_sel = """
-                const box = document.querySelector(
-                    'div[aria-label*="Escreva uma legenda" i], ' +
-                    'div[aria-label*="Write a caption" i], ' +
-                    'div[contenteditable="true"][aria-label*="legenda" i], ' +
-                    'div[contenteditable="true"][aria-label*="caption" i], ' +
-                    'textarea[aria-label*="legenda" i], ' +
-                    'textarea[aria-label*="caption" i], ' +
-                    'div[contenteditable="true"][role="textbox"], ' +
-                    'div[role="textbox"]'
-                );
-            """
-
-            def _after_cap(inserted: bool) -> None:
-                if not inserted:
-                    self._log("Aviso: caixa de legenda não encontrada; tentando compartilhar mesmo assim.")
-                else:
-                    self._log("Legenda preenchida no editor do Instagram.")
-                QTimer.singleShot(700, _click_share)
-
-            _insert_text_with_fallback(cap_text, cap_sel, _after_cap)
-
-        def _step_post_first_comment() -> None:
-            cmt_text = (nxt.first_comment or "").strip()
-            if not cmt_text:
-                _finish_ok()
-                return
-
-            self._log("Postando primeiro comentário no Reel publicado...")
-            cmt_sel = """
-                const box = document.querySelector(
-                    'textarea[aria-label*="Adicione um comentário" i], ' +
-                    'textarea[aria-label*="Add a comment" i], ' +
-                    'textarea[placeholder*="comentário" i], ' +
-                    'textarea[placeholder*="comment" i], ' +
-                    'div[contenteditable="true"][aria-label*="comentário" i], ' +
-                    'div[contenteditable="true"][aria-label*="comment" i]'
-                );
-            """
-
-            def _try_submit_comment(attempt: int) -> None:
-                if self._cancelled:
-                    _finish_ok()
-                    return
-
-                def _after_cmt_insert(inserted: bool) -> None:
-                    if not inserted:
-                        if attempt == 0:
-                            # Fecha modal "Reel compartilhado" e navega para o perfil -> último reel
-                            js_nav_profile = """
-                            (() => {
-                                const closeBtn = document.querySelector(
-                                    'svg[aria-label="Fechar" i], svg[aria-label="Close" i], ' +
-                                    'button[aria-label="Fechar" i], button[aria-label="Close" i]'
-                                );
-                                if (closeBtn) {
-                                    const btn = closeBtn.closest('button,div[role="button"]') || closeBtn;
-                                    btn.click();
-                                }
-                                const prof = document.querySelector(
-                                    'a[role="link"] svg[aria-label="Perfil" i], ' +
-                                    'a[role="link"] svg[aria-label="Profile" i], ' +
-                                    'a[role="link"] img[alt*="Foto do perfil" i], ' +
-                                    'a[role="link"] img[alt*="profile picture" i]'
-                                );
-                                if (prof) {
-                                    const a = prof.closest('a');
-                                    if (a) { a.click(); return 'profile'; }
-                                }
-                                return 'closed';
-                            })()
-                            """
-
-                            def _after_nav(_res) -> None:
-                                def _open_latest_reel() -> None:
-                                    js_open_reel = """
-                                    (() => {
-                                        const post = document.querySelector('a[href*="/reel/"], a[href*="/p/"]');
-                                        if (post) { post.click(); return true; }
-                                        return false;
-                                    })()
-                                    """
-                                    page.runJavaScript(
-                                        js_open_reel,
-                                        lambda _ok: QTimer.singleShot(2500, lambda: _try_submit_comment(1)),
-                                    )
-
-                                QTimer.singleShot(2500, _open_latest_reel)
-
-                            page.runJavaScript(js_nav_profile, _after_nav)
-                            return
-
-                        self._log("Aviso: campo de comentário não encontrado após publicar o Reel.")
-                        _finish_ok()
-                        return
-
-                    def _click_post_btn() -> None:
-                        js_pub = """
-                        (() => {
-                            for (const b of document.querySelectorAll('button,div[role="button"],input[type="submit"]')) {
-                                const t = (b.innerText || b.value || '').trim().toLowerCase();
-                                if (t === 'publicar' || t === 'post') {
-                                    const r = b.getBoundingClientRect();
-                                    if (r.width > 0 && r.height > 0) {
-                                        b.click();
-                                        return JSON.stringify({ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2});
-                                    }
-                                }
-                            }
-                            return JSON.stringify({ok: false});
-                        })()
-                        """
-
-                        def _after_pub(raw) -> None:
-                            try:
-                                info = _json.loads(raw) if isinstance(raw, str) else {}
-                            except Exception:
-                                info = {}
-                            if info.get("ok") and info.get("x") is not None:
-                                _send_trusted_click(float(info["x"]), float(info["y"]))
-                                self._log("✓ Primeiro comentário enviado.")
-                            else:
-                                # Fallback: pressiona Enter no campo de comentário
-                                try:
-                                    from PySide6.QtWidgets import QApplication
-                                    from PySide6.QtGui import QKeyEvent
-                                    from PySide6.QtCore import Qt, QEvent
-                                    target = self._web_view.focusProxy() or self._web_view
-                                    QApplication.postEvent(target, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier))
-                                    QApplication.postEvent(target, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier))
-                                    self._log("✓ Primeiro comentário enviado (Enter).")
-                                except Exception:
-                                    self._log("Aviso: botão 'Publicar' comentário não encontrado.")
-                            QTimer.singleShot(2200, _finish_ok)
-
-                        page.runJavaScript(js_pub, _after_pub)
-
-                    QTimer.singleShot(600, _click_post_btn)
-
-                _insert_text_with_fallback(cmt_text, cmt_sel, _after_cmt_insert)
-
-            _try_submit_comment(0)
-
-        def _wait_done(polls: int) -> None:
-            if self._cancelled:
-                _finish_err("Cancelado pelo usuário.")
-                return
-            js_chk = """
-            (() => {
-                const body = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
-                if (body.includes('seu reel foi compartilhado') || body.includes('sua publicação foi compartilhada') ||
-                    body.includes('your reel has been shared') || body.includes('your post has been shared')) {
-                    return 'done';
-                }
-                return body.slice(0, 1500);
-            })()
-            """
-
-            def _after_chk(res) -> None:
-                if res == "done" or polls >= 20:
-                    _step_post_first_comment()
-                else:
-                    ch = ig_poster_browser.detect_challenge(self._web_view.url().toString(), str(res or ""))
-                    if ch:
-                        _finish_err(ch, is_chal=True)
-                    else:
-                        QTimer.singleShot(2500, lambda: _wait_done(polls + 1))
-
-            page.runJavaScript(js_chk, _after_chk)
-
-        def _after_create(ok) -> None:
-            if not ok:
-                _finish_err("Botão 'Criar / Nova publicação' não encontrado. Verifique se a sessão está logada.", is_chal=True)
-                return
-            QTimer.singleShot(1400, _step_select_file)
-
-        page.runJavaScript(js_create, _after_create)
+        ui_common.run_async_worker(self.pool, self._active_workers, _work, on_done=_done, on_error=_fail)
