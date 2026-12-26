@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from pathlib import Path
+import time
 
 from PySide6.QtCore import QRectF, QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QSplitter,
     QTabWidget,
     QTextEdit,
@@ -189,8 +191,14 @@ class BatchCreatePage(QWidget):
         self._playing: bool = False
         self._play_elapsed: float = 0.0
         self._play_total: float = 5.0
+        self._play_last_mono: float = 0.0
+        self._play_frame_idx: int = 0
+        self._play_audio_src: str = ""
+        self._play_scrubbing: bool = False
+        self._was_playing_before_scrub: bool = False
+        self._audio_dur_cache: dict[str, float] = {}
         self._play_timer = QTimer(self)
-        self._play_timer.setInterval(100)
+        self._play_timer.setInterval(40)
         self._play_timer.timeout.connect(self._on_player_tick)
 
         self._media_player = None
@@ -418,24 +426,34 @@ class BatchCreatePage(QWidget):
         self.preview_lbl.blocks_provider = self._current_blocks
         cl_mid.addWidget(self.preview_lbl, 1)
 
-        # Barra de player inferior (play/pause, tempo, 9:16) + status discreto
+        # Barra de player inferior em tempo real (play/pause, scrub, tempo, AC LIVE, 9:16) + status discreto
         foot = QFrame()
         foot.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }")
-        fl = QHBoxLayout(foot)
-        fl.setContentsMargins(10, 5, 12, 5)
+        fv = QVBoxLayout(foot)
+        fv.setContentsMargins(10, 6, 12, 5)
+        fv.setSpacing(4)
+
+        fl = QHBoxLayout()
         fl.setSpacing(8)
 
         self.btn_play = QPushButton("▶")
         self.btn_play.setFixedSize(28, 28)
+        self.btn_play.setToolTip("Reproduzir / Pausar prévia em tempo real (Ken Burns + áudio + Anti-Cópia ao vivo)")
         self.btn_play.setStyleSheet("padding: 0; border-radius: 14px; font-weight: 700;")
         self.btn_play.clicked.connect(self._toggle_play)
 
-        self.player_time_lbl = QLabel("00:00.0 / 00:05.0")
-        self.player_time_lbl.setStyleSheet("color: #E2E8F0; font-family: monospace; font-size: 8.8pt; font-weight: 600;")
+        self.player_slider = QSlider(Qt.Orientation.Horizontal)
+        self.player_slider.setRange(0, 1000)
+        self.player_slider.sliderPressed.connect(self._on_player_slider_pressed)
+        self.player_slider.sliderMoved.connect(self._on_player_slider_moved)
+        self.player_slider.sliderReleased.connect(self._on_player_slider_released)
 
-        self.fold_lbl = QLabel("Selecione um item na fila")
-        self.fold_lbl.setStyleSheet("color: #8E94A5; font-size: 8.5pt;")
-        self.fold_lbl.setWordWrap(False)
+        self.player_time_lbl = QLabel("00:00.0 / 00:05.0")
+        self.player_time_lbl.setStyleSheet("color: #E2E8F0; font-family: monospace; font-size: 8.6pt; font-weight: 600;")
+
+        self.ac_live_badge = QLabel("🛡 AC OFF")
+        ui_common.update_ac_live_badge(self.ac_live_badge, anti_copy_ui.get_store().get().enabled)
+        anti_copy_ui.get_store().changed.connect(self._on_anticopy_changed)
 
         ratio_lbl = QLabel("9:16")
         ratio_lbl.setStyleSheet(
@@ -444,9 +462,17 @@ class BatchCreatePage(QWidget):
         )
 
         fl.addWidget(self.btn_play)
+        fl.addWidget(self.player_slider, 1)
         fl.addWidget(self.player_time_lbl)
-        fl.addWidget(self.fold_lbl, 1)
+        fl.addWidget(self.ac_live_badge)
         fl.addWidget(ratio_lbl)
+        fv.addLayout(fl)
+
+        self.fold_lbl = QLabel("Selecione um item na fila")
+        self.fold_lbl.setStyleSheet("color: #8E94A5; font-size: 8.3pt;")
+        self.fold_lbl.setWordWrap(False)
+        fv.addWidget(self.fold_lbl)
+
         cl_mid.addWidget(foot)
         split.addWidget(center)
 
@@ -846,8 +872,7 @@ class BatchCreatePage(QWidget):
             self.queue_list.setCurrentRow(0)
 
     def _select_item(self, row: int) -> None:
-        if self._playing:
-            self._stop_audio_preview()
+        self._stop_audio_preview(reset=True)
         self.current_idx = row
         if not (0 <= row < len(self.items)):
             return
@@ -1049,7 +1074,55 @@ class BatchCreatePage(QWidget):
         if not self._preview_timer.isActive():
             self._preview_timer.start()
 
-    def _stop_audio_preview(self) -> None:
+    def _on_anticopy_changed(self, cfg) -> None:
+        ui_common.update_ac_live_badge(self.ac_live_badge, bool(getattr(cfg, "enabled", False)))
+        self._play_frame_idx += 1
+        self._render_live_frame()
+
+    def _resolve_item_duration(self, it: batch_create.BatchItem) -> tuple[float, bool, str]:
+        resolved = batch_create.resolve_audio_source(it.audio) if it.audio else ""
+        has_aud = bool(resolved and Path(resolved).exists())
+        if it.duration_mode == "fixed" or not has_aud:
+            return max(0.5, float(it.fixed_duration or 5.0)), has_aud, resolved
+        if resolved not in self._audio_dur_cache:
+            dur = 5.0
+            try:
+                info = core.probe(resolved)
+                if info and float(info.duration or 0.0) > 0.2:
+                    dur = max(0.5, min(120.0, float(info.duration)))
+            except Exception:
+                dur = 5.0
+            self._audio_dur_cache[resolved] = dur
+        return self._audio_dur_cache[resolved], has_aud, resolved
+
+    def _sync_batch_audio(self, resolved: str, t: float, *, play_now: bool) -> None:
+        if self._media_player is None or not resolved or not Path(resolved).exists():
+            return
+        try:
+            if resolved != self._play_audio_src:
+                from PySide6.QtCore import QUrl
+
+                self._play_audio_src = resolved
+                self._media_player.setSource(QUrl.fromLocalFile(resolved))
+            self._media_player.setPosition(max(0, int(round(t * 1000.0))))
+            if play_now:
+                self._media_player.play()
+        except Exception as exc:
+            self.fold_lbl.setText(f"Aviso: falha ao tocar áudio ({exc})")
+
+    def pause_playback(self) -> None:
+        if not self._playing:
+            return
+        self._playing = False
+        self._play_timer.stop()
+        self.btn_play.setText("▶")
+        if self._media_player is not None:
+            try:
+                self._media_player.pause()
+            except Exception:
+                pass
+
+    def _stop_audio_preview(self, *, reset: bool = False) -> None:
         self._playing = False
         self.btn_play.setText("▶")
         self._play_timer.stop()
@@ -1058,64 +1131,141 @@ class BatchCreatePage(QWidget):
                 self._media_player.stop()
             except Exception:
                 pass
+        if reset:
+            self._play_elapsed = 0.0
+            self._play_frame_idx = 0
+            self._update_player_time_label()
 
     def _toggle_play(self) -> None:
         if self._playing:
-            self._stop_audio_preview()
+            self.pause_playback()
             return
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        dur, has_aud, resolved = self._resolve_item_duration(it)
+        self._play_total = dur
+        if self._play_elapsed >= self._play_total - 0.04:
+            self._play_elapsed = 0.0
         self._playing = True
+        self._play_last_mono = time.monotonic()
         self.btn_play.setText("⏸")
-        self._play_elapsed = 0.0
+        if has_aud:
+            self._sync_batch_audio(resolved, self._play_elapsed, play_now=True)
+            self.fold_lbl.setText(f"🔊 Tocando: {Path(resolved).name}")
+        else:
+            self.fold_lbl.setText("Item sem áudio vinculado — reproduzindo prévia visual ao vivo.")
         self._play_timer.start()
 
-        if 0 <= self.current_idx < len(self.items):
-            it = self.items[self.current_idx]
-            resolved = batch_create.resolve_audio_source(it.audio) if it.audio else ""
-            if resolved and Path(resolved).exists() and self._media_player is not None:
-                try:
-                    from PySide6.QtCore import QUrl
-
-                    self._media_player.setSource(QUrl.fromLocalFile(resolved))
-                    self._media_player.play()
-                    self.fold_lbl.setText(f"🔊 Tocando: {Path(resolved).name}")
-                except Exception as exc:
-                    self.fold_lbl.setText(f"Aviso: falha ao tocar áudio ({exc})")
-            elif not resolved or not Path(resolved).exists():
-                self.fold_lbl.setText("Item sem áudio vinculado — clique em '📂 De Reels' ou '+ Áudios'.")
-
-    def _on_player_tick(self) -> None:
-        self._play_elapsed += 0.1
-        if self._play_elapsed >= self._play_total:
-            self._play_elapsed = 0.0
+    def _on_player_slider_pressed(self) -> None:
+        self._play_scrubbing = True
+        self._was_playing_before_scrub = self._playing
+        if self._playing:
+            self._play_timer.stop()
             if self._media_player is not None:
                 try:
-                    self._media_player.setPosition(0)
-                    self._media_player.play()
+                    self._media_player.pause()
                 except Exception:
                     pass
-        self._update_player_time_label()
 
-    def _update_player_time_label(self) -> None:
-        m1, s1 = divmod(self._play_elapsed, 60)
-        m2, s2 = divmod(self._play_total, 60)
-        self.player_time_lbl.setText(f"{int(m1):02d}:{s1:04.1f} / {int(m2):02d}:{s2:04.1f}")
+    def _on_player_slider_moved(self, val: int) -> None:
+        self._play_elapsed = (val / 1000.0) * max(0.5, self._play_total)
+        self._play_frame_idx += 1
+        self._update_player_time_label(update_slider=False)
+        self._render_live_frame()
+
+    def _on_player_slider_released(self) -> None:
+        self._play_scrubbing = False
+        self._play_elapsed = (self.player_slider.value() / 1000.0) * max(0.5, self._play_total)
+        self._update_player_time_label(update_slider=False)
+        self._render_live_frame()
+        if self._was_playing_before_scrub and 0 <= self.current_idx < len(self.items):
+            it = self.items[self.current_idx]
+            _, has_aud, resolved = self._resolve_item_duration(it)
+            self._play_last_mono = time.monotonic()
+            if has_aud:
+                self._sync_batch_audio(resolved, self._play_elapsed, play_now=True)
+            self._play_timer.start()
+
+    def _on_player_tick(self) -> None:
+        if not self._playing or self._play_scrubbing or not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        now = time.monotonic()
+        dt = now - self._play_last_mono
+        self._play_last_mono = now
+        if dt <= 0.0 or dt > 0.25:
+            dt = 0.04
+
+        nxt = self._play_elapsed + dt
+        ac_cfg = self.anti_copy_ctrl.get_config()
+        if ac_cfg.enabled:
+            plan = anti_copy.get_preview_engine().get_preview_plan(
+                ac_cfg,
+                duration=self._play_total,
+                has_audio=bool(it.audio),
+                has_sensitive_text=bool(it.ensure_blocks()),
+            )
+            skipped = anti_copy.get_preview_engine().next_time_skipping_cuts(plan, nxt)
+            if skipped > nxt + 0.005:
+                nxt = skipped
+                _, has_aud, resolved = self._resolve_item_duration(it)
+                if has_aud:
+                    self._sync_batch_audio(resolved, nxt, play_now=True)
+
+        if nxt >= self._play_total:
+            nxt = 0.0
+            _, has_aud, resolved = self._resolve_item_duration(it)
+            if has_aud:
+                self._sync_batch_audio(resolved, 0.0, play_now=True)
+
+        self._play_elapsed = nxt
+        self._play_frame_idx += 1
+        self._update_player_time_label()
+        self._render_live_frame()
+
+    def _update_player_time_label(self, *, update_slider: bool = True) -> None:
+        self.player_time_lbl.setText(
+            f"{ui_common.format_media_time(self._play_elapsed)} / {ui_common.format_media_time(self._play_total)}"
+        )
+        if update_slider and not self._play_scrubbing and hasattr(self, "player_slider"):
+            frac = max(0.0, min(1.0, self._play_elapsed / max(0.5, self._play_total)))
+            self.player_slider.blockSignals(True)
+            self.player_slider.setValue(int(round(frac * 1000)))
+            self.player_slider.blockSignals(False)
+
+    def _render_live_frame(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        ac_cfg = self.anti_copy_ctrl.get_config()
+        bgr = batch_create.preview_batch_item(
+            it,
+            width=540,
+            height=960,
+            current_t=self._play_elapsed,
+            duration=self._play_total,
+            anti_copy_cfg=ac_cfg if ac_cfg.enabled else None,
+            frame_idx=self._play_frame_idx,
+        )
+        qimg = ui_common.to_qimage(bgr)
+        self.preview_lbl.set_frame_pixmap(QPixmap.fromImage(qimg))
 
     def _render_preview_now(self) -> None:
         if not (0 <= self.current_idx < len(self.items)):
             return
         it = self.items[self.current_idx]
-        bgr = batch_create.preview_batch_item(it, width=540, height=960)
-        qimg = ui_common.to_qimage(bgr)
-        self.preview_lbl.set_frame_pixmap(QPixmap.fromImage(qimg))
+        dur_val, has_aud, _ = self._resolve_item_duration(it)
+        self._play_total = dur_val
+        if self._play_elapsed > self._play_total:
+            self._play_elapsed = 0.0
+        self._render_live_frame()
+        self._update_player_time_label()
+
         full_txt = " ".join(b.text for b in it.ensure_blocks())
         sc, h_tips = ig_skills.score_hook(full_txt)
         self.hook_lbl.setText(f"Hook {sc}")
         self.hook_lbl.setToolTip("\n• ".join(h_tips) if h_tips else "Ótimo gancho!")
-
-        has_aud = bool(it.audio and Path(it.audio).exists())
-        dur_val = it.fixed_duration if (it.duration_mode == "fixed" or not has_aud) else 5.0
-        self._play_total = max(0.5, float(dur_val))
-        self._update_player_time_label()
 
         r_score, r_level, r_reasons = ig_skills.score_risk(
             full_txt,
@@ -1134,12 +1284,27 @@ class BatchCreatePage(QWidget):
         self.risk_lbl.setStyleSheet(r_style)
 
         vis, rest = ig_skills.feed_fold_preview(full_txt)
-        self.fold_lbl.setText(f"Feed: {vis[:60]}" + ("…" if len(vis) > 60 or rest else ""))
+        if not self._playing:
+            self.fold_lbl.setText(f"Feed: {vis[:60]}" + ("…" if len(vis) > 60 or rest else ""))
         if self.profile:
             self.top_title_lbl.setText(f"Campanha Reels — {self.profile.name}")
         if self.items:
             pct = int(round(((self.current_idx + 1) / len(self.items)) * 100))
             self.top_pct_lbl.setText(f"{self.current_idx + 1}/{len(self.items)} ({pct}%)")
+
+    def shutdown(self) -> None:
+        self._stop_audio_preview(reset=False)
+        if self._preview_timer.isActive():
+            self._preview_timer.stop()
+        try:
+            anti_copy_ui.get_store().changed.disconnect(self._on_anticopy_changed)
+        except Exception:
+            pass
+        if self._media_player is not None:
+            try:
+                self._media_player.setSource("")
+            except Exception:
+                pass
 
     def _open_emoji_picker(self) -> None:
         from PySide6.QtGui import QCursor
@@ -1168,6 +1333,7 @@ class BatchCreatePage(QWidget):
         if not self.items:
             QMessageBox.warning(self, "Fila vazia", "Monte a fila antes de exportar.")
             return
+        self.pause_playback()
         out_dir = QFileDialog.getExistingDirectory(self, "Pasta de saída")
         if not out_dir:
             return

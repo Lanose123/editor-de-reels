@@ -57,6 +57,7 @@ import profile_dialog
 import projeto
 import scene_splitter_ui
 import swap_video_ui
+import ui_common
 from ui_common import (
     ACCENT,
     APP_NAME,
@@ -592,6 +593,29 @@ class Main(QMainWindow):
         self._reload_timer.setInterval(500)
         self._reload_timer.timeout.connect(self._reload_watched_project)
 
+        self._video_reader = ui_common.VideoFrameReader()
+        self._playing = False
+        self._was_playing_before_scrub = False
+        self._play_t = 0.0
+        self._play_last_mono = 0.0
+        self._play_frame_idx = 0
+        self._play_audio_path = ""
+        self._play_timer = QTimer(self)
+        self._play_timer.setInterval(40)
+        self._play_timer.timeout.connect(self._on_play_tick)
+        self._media_player = None
+        self._audio_output = None
+        try:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+
+            self._audio_output = QAudioOutput(self)
+            self._audio_output.setVolume(1.0)
+            self._media_player = QMediaPlayer(self)
+            self._media_player.setAudioOutput(self._audio_output)
+        except Exception:
+            self._media_player = None
+            self._audio_output = None
+
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self._build_menubar()
@@ -758,14 +782,27 @@ class Main(QMainWindow):
         # Timeline card
         tl_card, tl_lay = card("Linha do tempo")
         t_row = QHBoxLayout()
+        t_row.setSpacing(8)
+        self.btn_play = QPushButton("▶")
+        self.btn_play.setFixedSize(28, 28)
+        self.btn_play.setToolTip("Reproduzir / Pausar vídeo em tempo real com edições e Anti-Cópia ao vivo")
+        self.btn_play.setStyleSheet("padding: 0; border-radius: 14px; font-weight: 700;")
+        self.btn_play.clicked.connect(self.toggle_play)
+
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 1000)
         self.slider.valueChanged.connect(self.on_time)
+        self.slider.sliderPressed.connect(self._on_slider_pressed)
+        self.slider.sliderReleased.connect(self._on_slider_released)
         self.time_lbl = QLabel("0,00 s")
         self.time_lbl.setObjectName("cap")
         self.time_lbl.setFixedWidth(56)
+        self.ac_live_badge = QLabel("🛡 AC OFF")
+        ui_common.update_ac_live_badge(self.ac_live_badge, False)
+        t_row.addWidget(self.btn_play)
         t_row.addWidget(self.slider, 1)
         t_row.addWidget(self.time_lbl)
+        t_row.addWidget(self.ac_live_badge)
         tl_lay.addLayout(t_row)
 
         cut_row = QHBoxLayout()
@@ -1044,6 +1081,8 @@ class Main(QMainWindow):
         self.cancel_btn.setVisible(False)
         self.cancel_btn.clicked.connect(lambda: setattr(self, "cancel_flag", True))
         self.anti_copy_ctrl = anti_copy_ui.AntiCopyControl(compact=True)
+        ui_common.update_ac_live_badge(self.ac_live_badge, self.anti_copy_ctrl.get_config().enabled)
+        anti_copy_ui.get_store().changed.connect(self._on_anticopy_changed)
         self.export_btn = QPushButton("Gerar todos os vídeos")
         self.export_btn.setObjectName("primary")
         self.export_btn.clicked.connect(self.export_all)
@@ -1072,6 +1111,7 @@ class Main(QMainWindow):
         self.stack.addWidget(self.swap_video_page)      # 5
         self.stack.addWidget(self.scene_splitter_page)  # 6
         self.stack.addWidget(self.flow_page)            # 7
+        self.stack.currentChanged.connect(self._on_page_changed)
 
         self.profile_page.profile_updated.connect(self.set_active_profile)
         self.ai_config_page.config_saved.connect(self.set_active_profile)
@@ -1084,12 +1124,33 @@ class Main(QMainWindow):
         self.bus_bridge.midia_anexada.connect(self._on_ipc_media_attached)
         self._register_shutdown_hooks()
 
+    def _on_page_changed(self, idx: int) -> None:
+        if idx != 0:
+            self.pause_playback()
+        for page_idx, attr in ((1, "batch_page"), (5, "swap_video_page"), (6, "scene_splitter_page")):
+            if idx != page_idx:
+                pg = getattr(self, attr, None)
+                if pg is not None and hasattr(pg, "pause_playback"):
+                    pg.pause_playback()
+
+    def _on_anticopy_changed(self, cfg) -> None:
+        ui_common.update_ac_live_badge(self.ac_live_badge, bool(getattr(cfg, "enabled", False)))
+        if self.cur is not None and self.cur.ready:
+            self._play_frame_idx += 1
+            if not self._playing:
+                self.schedule_preview()
+
     def _register_shutdown_hooks(self) -> None:
         import app_bus
 
         def _stop_timers() -> None:
+            self.stop_playback(reset=False)
             if self._reload_timer.isActive():
                 self._reload_timer.stop()
+            for attr in ("batch_page", "swap_video_page", "scene_splitter_page"):
+                pg = getattr(self, attr, None)
+                if pg is not None and hasattr(pg, "pause_playback"):
+                    pg.pause_playback()
             if hasattr(self, "poster_page"):
                 self.poster_page.stop_timers()
             if hasattr(self, "flow_page") and getattr(self.flow_page, "_tick_timer", None) is not None:
@@ -1103,10 +1164,21 @@ class Main(QMainWindow):
                     pg._cancelled = True
 
         def _close_drivers() -> None:
-            if hasattr(self, "flow_page"):
-                self.flow_page.shutdown()
-            if hasattr(self, "poster_page"):
-                self.poster_page.shutdown()
+            self._video_reader.close()
+            if self._media_player is not None:
+                try:
+                    self._media_player.stop()
+                    self._media_player.setSource("")
+                except Exception:
+                    pass
+            try:
+                anti_copy_ui.get_store().changed.disconnect(self._on_anticopy_changed)
+            except Exception:
+                pass
+            for attr in ("batch_page", "swap_video_page", "scene_splitter_page", "flow_page", "poster_page"):
+                pg = getattr(self, attr, None)
+                if pg is not None and hasattr(pg, "shutdown"):
+                    pg.shutdown()
 
         def _release_views() -> None:
             if getattr(self, "bus_bridge", None) is not None:
@@ -1679,6 +1751,8 @@ class Main(QMainWindow):
     def clear_reels(self) -> None:
         if self.exporting:
             return
+        self.stop_playback(reset=False)
+        self._video_reader.close()
         self.items.clear()
         self.reel_list.clear()
         self.cur = None
@@ -2011,6 +2085,7 @@ class Main(QMainWindow):
             os.startfile(str(p))
 
     def on_select_reel(self, row: int) -> None:
+        self.stop_playback(reset=False)
         self.cur = self.items[row] if 0 <= row < len(self.items) else None
         self.load_current()
 
@@ -2096,22 +2171,149 @@ class Main(QMainWindow):
         self.phrase_scale.setEnabled(rew)
         self.btn_scale_reset.setEnabled(rew)
 
+    def _sync_play_audio(self, t: float, *, play_now: bool) -> None:
+        if self._media_player is None or self.cur is None or not self.cur.ready:
+            return
+        reel_p = str(self.cur.job.reel or "")
+        if not reel_p or not Path(reel_p).exists():
+            return
+        try:
+            if reel_p != self._play_audio_path:
+                from PySide6.QtCore import QUrl
+
+                self._play_audio_path = reel_p
+                self._media_player.setSource(QUrl.fromLocalFile(reel_p))
+            self._media_player.setPosition(max(0, int(round(t * 1000.0))))
+            if play_now:
+                self._media_player.play()
+        except Exception:
+            pass
+
+    def toggle_play(self) -> None:
+        if self._playing:
+            self.pause_playback()
+            return
+        if self.cur is None or not self.cur.ready or not self.cur.job.info:
+            return
+        dur = max(0.1, float(self.cur.job.info.duration))
+        cur_t = self._current_time()
+        if cur_t >= dur - 0.05:
+            cur_t = 0.0
+        self._play_t = cur_t
+        self._playing = True
+        self._play_last_mono = time.monotonic()
+        self.btn_play.setText("⏸")
+        self._sync_play_audio(cur_t, play_now=True)
+        self._play_timer.start()
+
+    def pause_playback(self) -> None:
+        if not self._playing:
+            return
+        self._playing = False
+        self._play_timer.stop()
+        self.btn_play.setText("▶")
+        if self._media_player is not None:
+            try:
+                self._media_player.pause()
+            except Exception:
+                pass
+        self.schedule_preview()
+
+    def stop_playback(self, *, reset: bool = False) -> None:
+        self._playing = False
+        self._play_timer.stop()
+        if hasattr(self, "btn_play"):
+            self.btn_play.setText("▶")
+        if self._media_player is not None:
+            try:
+                self._media_player.stop()
+            except Exception:
+                pass
+        if reset:
+            self._play_t = 0.0
+
+    def _on_slider_pressed(self) -> None:
+        self._was_playing_before_scrub = self._playing
+        if self._playing:
+            self._play_timer.stop()
+            if self._media_player is not None:
+                try:
+                    self._media_player.pause()
+                except Exception:
+                    pass
+
+    def _on_slider_released(self) -> None:
+        self._play_t = self._current_time()
+        if self._was_playing_before_scrub and self.cur is not None and self.cur.ready:
+            self._play_last_mono = time.monotonic()
+            self._sync_play_audio(self._play_t, play_now=True)
+            self._play_timer.start()
+
+    def _on_play_tick(self) -> None:
+        if not self._playing or self.cur is None or not self.cur.ready or not self.cur.job.info:
+            self.pause_playback()
+            return
+        dur = max(0.1, float(self.cur.job.info.duration))
+        now = time.monotonic()
+        dt = now - self._play_last_mono
+        self._play_last_mono = now
+        if dt <= 0.0 or dt > 0.25:
+            dt = 0.04
+
+        nxt = self._play_t + dt
+        ac_cfg = self.anti_copy_ctrl.get_config()
+        if ac_cfg.enabled:
+            job = self.cur.job
+            has_sensitive = bool(ac_cfg.has_sensitive_text) or (
+                job.text.mode != "none" and bool((job.text.text or "").strip() or job.text.boxes)
+            )
+            plan = anti_copy.get_preview_engine().get_preview_plan(
+                ac_cfg,
+                duration=dur,
+                has_audio=bool(job.info.has_audio),
+                has_sensitive_text=has_sensitive,
+            )
+            skipped = anti_copy.get_preview_engine().next_time_skipping_cuts(plan, nxt)
+            if skipped > nxt + 0.005:
+                nxt = skipped
+                self._sync_play_audio(nxt, play_now=True)
+
+        if nxt >= dur:
+            nxt = 0.0
+            self._sync_play_audio(0.0, play_now=True)
+
+        self._play_t = nxt
+        self._play_frame_idx += 1
+        self.slider.blockSignals(True)
+        self.slider.setValue(int(round(1000 * min(1.0, max(0.0, nxt / dur)))))
+        self.slider.blockSignals(False)
+        self.time_lbl.setText(f"{nxt:.2f} s".replace(".", ","))
+        self.schedule_preview(live_tick=True)
+
     def seek(self, t: float) -> None:
         if self.cur is None or not self.cur.job.info:
             return
         dur = max(0.1, self.cur.job.info.duration)
+        clamped = max(0.0, min(dur, float(t)))
+        self._play_t = clamped
         self.slider.blockSignals(True)
-        self.slider.setValue(int(round(1000 * min(1.0, max(0.0, t / dur)))))
+        self.slider.setValue(int(round(1000 * (clamped / dur))))
         self.slider.blockSignals(False)
+        if self._playing:
+            self._sync_play_audio(clamped, play_now=True)
         self.on_time()
 
     def _current_time(self) -> float:
         if self.cur is None or not self.cur.job.info:
             return 0.0
+        if self._playing:
+            return self._play_t
         return (self.slider.value() / 1000.0) * self.cur.job.info.duration
 
     def on_time(self) -> None:
-        t = self._current_time()
+        t = (self.slider.value() / 1000.0) * self.cur.job.info.duration if (self.cur and self.cur.job.info) else 0.0
+        self._play_t = t
+        self._play_frame_idx += 1
         self.time_lbl.setText(f"{t:.2f} s".replace(".", ","))
         self.schedule_preview()
 
@@ -2585,11 +2787,12 @@ class Main(QMainWindow):
         self.refresh_result_overlays()
         self.schedule_preview()
 
-    def schedule_preview(self) -> None:
+    def schedule_preview(self, *, live_tick: bool = False) -> None:
         if self.cur is None or not self.cur.ready:
             return
         if self.preview_busy:
-            self.preview_again = True
+            if not live_tick:
+                self.preview_again = True
             return
         self.preview_busy = True
         self.preview_again = False
@@ -2598,9 +2801,20 @@ class Main(QMainWindow):
         job_snap = copy.deepcopy(self.cur.job)
         t = self._current_time()
         wm = self.watermark()
+        ac_cfg = self.anti_copy_ctrl.get_config()
+        fidx = self._play_frame_idx
 
         def task():
-            orig, res = core.preview(job_snap, t, wm=wm, photo_cache=self.photo_cache)
+            orig_frame = self._video_reader.read_at(job_snap.reel, t)
+            orig, res = core.preview(
+                job_snap,
+                t,
+                wm=wm,
+                photo_cache=self.photo_cache,
+                orig_frame=orig_frame,
+                anti_copy_cfg=ac_cfg if ac_cfg.enabled else None,
+                frame_idx=fidx,
+            )
             return pid, orig, res
 
         self.start(task, on_done=self.on_preview, on_failed=lambda _e: self._end_preview())
@@ -2638,6 +2852,7 @@ class Main(QMainWindow):
     def export_all(self) -> None:
         if self.exporting:
             return
+        self.pause_playback()
         tasks = self.build_tasks()
         if not tasks:
             QMessageBox.information(self, APP_NAME, "Adicione pelo menos 1 Reels e 1 foto nova antes de gerar.")

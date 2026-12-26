@@ -74,6 +74,11 @@ class _AntiCopyStore(QObject):
         self._save()
         self.changed.emit()
 
+    def set_live_preview(self, cfg: anti_copy.AntiCopyConfig) -> None:
+        """Atualiza em memória e notifica previews em tempo real sem gravar em disco a cada arraste."""
+        self._cfg = anti_copy.AntiCopyConfig.from_dict(cfg.to_dict())
+        self.changed.emit()
+
     def set_enabled(self, enabled: bool) -> None:
         self._cfg.enabled = bool(enabled)
         self._save()
@@ -91,7 +96,7 @@ def get_store() -> _AntiCopyStore:
 
 
 class AntiCopyDialog(QDialog):
-    """Diálogo de configuração detalhada do Anti-Cópia + execução avulsa em vídeos prontos."""
+    """Diálogo de configuração detalhada do Anti-Cópia com prévia ao vivo + execução avulsa em vídeos prontos."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -105,6 +110,9 @@ class AntiCopyDialog(QDialog):
         self.pool = QThreadPool.globalInstance()
         self._active_workers: list[ui_common.Worker] = []
         self._cancelled = False
+        self._loading = False
+        self._saved = False
+        self._initial_cfg = get_store().get()
         self._build_ui()
         self._load_from_store()
 
@@ -113,13 +121,14 @@ class AntiCopyDialog(QDialog):
         lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(10)
 
-        hdr = QLabel("Proteção Anti-Cópia aplicada na exportação de todas as ferramentas:")
+        hdr = QLabel("Proteção Anti-Cópia (alterações refletem na prévia em tempo real):")
         hdr.setStyleSheet("font-weight: 700; font-size: 10pt; color: #F8FAFC;")
         hdr.setWordWrap(True)
         lay.addWidget(hdr)
 
         self.cb_enabled = QCheckBox("Ativar Anti-Cópia automaticamente ao exportar")
         self.cb_enabled.setStyleSheet("font-weight: 700; color: #34D399;")
+        self.cb_enabled.toggled.connect(self._emit_live)
         lay.addWidget(self.cb_enabled)
 
         self.cb_hsl = QCheckBox("Alterar HSL aleatoriamente (matiz, saturação, brilho e contraste)")
@@ -141,12 +150,14 @@ class AntiCopyDialog(QDialog):
             self.cb_gate,
             self.cb_meta,
         ):
+            cb.toggled.connect(self._emit_live)
             lay.addWidget(cb)
 
         ov_row = QHBoxLayout()
         ov_row.addWidget(QLabel("Texto da marca leve (opcional):"))
         self.overlay_edit = QLineEdit()
         self.overlay_edit.setPlaceholderText("Ex.: @modelo (vazio = vinheta/marca geométrica sutil)")
+        self.overlay_edit.textChanged.connect(self._emit_live)
         ov_row.addWidget(self.overlay_edit, 1)
         lay.addLayout(ov_row)
 
@@ -157,7 +168,7 @@ class AntiCopyDialog(QDialog):
         self.op_slider.setValue(18)
         self.op_lbl = QLabel("18%")
         self.op_lbl.setFixedWidth(38)
-        self.op_slider.valueChanged.connect(lambda v: self.op_lbl.setText(f"{v}%"))
+        self.op_slider.valueChanged.connect(self._on_op_changed)
         op_row.addWidget(self.op_slider, 1)
         op_row.addWidget(self.op_lbl)
         lay.addLayout(op_row)
@@ -197,24 +208,37 @@ class AntiCopyDialog(QDialog):
         btns.addWidget(b_save)
         lay.addLayout(btns)
 
+    def _on_op_changed(self, v: int) -> None:
+        self.op_lbl.setText(f"{v}%")
+        self._emit_live()
+
+    def _emit_live(self, *_args) -> None:
+        if self._loading:
+            return
+        get_store().set_live_preview(self._collect_cfg())
+
     def _load_from_store(self) -> None:
-        cfg = get_store().get()
-        self.cb_enabled.setChecked(cfg.enabled)
-        self.cb_hsl.setChecked(cfg.hsl_shift)
-        self.cb_mirror.setChecked(cfg.mirror_base)
-        self.cb_crop_noise.setChecked(cfg.crop_zoom or cfg.temporal_noise)
-        self.cb_cuts.setChecked(cfg.micro_cuts_silences)
-        self.cb_pitch.setChecked(cfg.audio_pitch_shift)
-        self.cb_overlay.setChecked(cfg.light_overlay)
-        self.cb_gate.setChecked(cfg.enable_kpi_gate)
-        self.cb_meta.setChecked(cfg.clean_metadata)
-        self.overlay_edit.setText(cfg.overlay_text)
-        pct = max(18, min(34, int(round(cfg.overlay_opacity * 100))))
-        self.op_slider.setValue(pct)
-        self.op_lbl.setText(f"{pct}%")
+        self._loading = True
+        try:
+            cfg = get_store().get()
+            self.cb_enabled.setChecked(cfg.enabled)
+            self.cb_hsl.setChecked(cfg.hsl_shift)
+            self.cb_mirror.setChecked(cfg.mirror_base)
+            self.cb_crop_noise.setChecked(cfg.crop_zoom or cfg.temporal_noise)
+            self.cb_cuts.setChecked(cfg.micro_cuts_silences)
+            self.cb_pitch.setChecked(cfg.audio_pitch_shift)
+            self.cb_overlay.setChecked(cfg.light_overlay)
+            self.cb_gate.setChecked(cfg.enable_kpi_gate)
+            self.cb_meta.setChecked(cfg.clean_metadata)
+            self.overlay_edit.setText(cfg.overlay_text)
+            pct = max(18, min(34, int(round(cfg.overlay_opacity * 100))))
+            self.op_slider.setValue(pct)
+            self.op_lbl.setText(f"{pct}%")
+        finally:
+            self._loading = False
 
     def _collect_cfg(self, force_enabled: bool | None = None) -> anti_copy.AntiCopyConfig:
-        base = get_store().get()
+        base = self._initial_cfg
         crop_noise = self.cb_crop_noise.isChecked()
         return anti_copy.AntiCopyConfig(
             enabled=self.cb_enabled.isChecked() if force_enabled is None else force_enabled,
@@ -241,8 +265,14 @@ class AntiCopyDialog(QDialog):
         )
 
     def _save_and_close(self) -> None:
+        self._saved = True
         get_store().update(self._collect_cfg())
         self.accept()
+
+    def reject(self) -> None:
+        if not self._saved:
+            get_store().set_live_preview(self._initial_cfg)
+        super().reject()
 
     def _cancel_standalone(self) -> None:
         self._cancelled = True

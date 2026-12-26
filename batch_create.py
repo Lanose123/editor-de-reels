@@ -365,6 +365,7 @@ from dataclasses import astuple as _astuple
 
 _PHOTO_CACHE: OrderedDict[tuple[str, float], np.ndarray] = OrderedDict()
 _BG_CACHE: OrderedDict[tuple, np.ndarray] = OrderedDict()
+_TEXT_LAYER_CACHE: OrderedDict[tuple, tuple[np.ndarray, list[tuple[float, float, float, float]]]] = OrderedDict()
 
 
 def _load_photo_cached(path: str) -> np.ndarray | None:
@@ -408,79 +409,151 @@ def _get_adjusted_bg(item: BatchItem, width: int, height: int) -> np.ndarray:
     return bg.copy()
 
 
-def preview_batch_item(
-    item: BatchItem,
-    wm: core.Watermark | None = None,
-    width: int = 1080,
-    height: int = 1920,
-) -> np.ndarray:
+def _apply_kenburns_zoom(frame: np.ndarray, zoom: float) -> np.ndarray:
+    """Aplica zoom suave centralizado (Ken Burns ao vivo) mantendo dimensões originais."""
+    if zoom <= 1.0005:
+        return frame
+    h, w = frame.shape[:2]
+    cw = max(16, int(round(w / zoom)))
+    ch = max(16, int(round(h / zoom)))
+    x0 = max(0, (w - cw) // 2)
+    y0 = max(0, (h - ch) // 2)
+    crop = frame[y0 : y0 + ch, x0 : x0 + cw]
+    return cv2.resize(crop, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def _get_blocks_layer(
+    blocks: list[TextBlock],
+    width: int,
+    height: int,
+) -> tuple[np.ndarray, list[tuple[float, float, float, float]]]:
     from PIL import Image, ImageDraw
 
-    frame = _get_adjusted_bg(item, width, height)
-    blocks = item.ensure_blocks()
-    if blocks:
-        layer_pil = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(layer_pil)
-        for blk in blocks:
-            wrapped = _wrap_responsive(blk.text, max_chars=24)
-            lines = [ln for ln in wrapped.splitlines()]
-            if not any(ln.strip() for ln in lines):
-                continue
-            font_px = max(22, int(height * 0.044 * blk.font_scale))
-            font = core._font(font_px)
-            efont = core._emoji_font(font_px)
-            stroke = max(2, int(font_px * 0.09))
-            line_h = int(font_px * 1.28)
-            total_h = line_h * len(lines)
-            cx = width * (0.5 + blk.offset_x)
-            cy = height * (0.5 + blk.offset_y)
-            top_y = cy - total_h / 2.0
-            r, g, b = blk.color
+    key = (
+        int(width),
+        int(height),
+        tuple(
+            (
+                b.text,
+                round(float(b.offset_x), 4),
+                round(float(b.offset_y), 4),
+                round(float(b.font_scale), 3),
+                tuple(b.color),
+            )
+            for b in blocks
+        ),
+    )
+    hit = _TEXT_LAYER_CACHE.get(key)
+    if hit is not None:
+        _TEXT_LAYER_CACHE.move_to_end(key)
+        return hit
 
-            min_x, max_x = width, 0.0
-            min_y, max_y = top_y, top_y + total_h
-            for li, ln in enumerate(lines):
-                segs = core._segments(ln)
-                line_w = 0.0
-                for seg, is_e in segs:
-                    if is_e:
-                        line_w += len(core._emoji_clusters(seg)) * font_px * 1.15
-                    else:
-                        line_w += draw.textlength(seg, font=font)
-                cur_x = cx - line_w / 2.0
-                min_x = min(min_x, cur_x)
-                max_x = max(max_x, cur_x + line_w)
-                base_y = top_y + li * line_h + font_px * 0.92
-                for seg, is_e in segs:
-                    if is_e:
-                        core._draw_emoji(layer_pil, seg, efont, cur_x, base_y, font_px)
-                        cur_x += len(core._emoji_clusters(seg)) * font_px * 1.15
-                    else:
-                        draw.text(
-                            (cur_x, top_y + li * line_h),
-                            seg,
-                            font=font,
-                            fill=(r, g, b, 255),
-                            stroke_width=stroke,
-                            stroke_fill=(0, 0, 0, 255),
-                        )
-                        cur_x += draw.textlength(seg, font=font)
+    layer_pil = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer_pil)
+    rects: list[tuple[float, float, float, float]] = []
+    for blk in blocks:
+        wrapped = _wrap_responsive(blk.text, max_chars=24)
+        lines = [ln for ln in wrapped.splitlines()]
+        if not any(ln.strip() for ln in lines):
+            rects.append(blk.rect)
+            continue
+        font_px = max(22, int(height * 0.044 * blk.font_scale))
+        font = core._font(font_px)
+        efont = core._emoji_font(font_px)
+        stroke = max(2, int(font_px * 0.09))
+        line_h = int(font_px * 1.28)
+        total_h = line_h * len(lines)
+        cx = width * (0.5 + blk.offset_x)
+        cy = height * (0.5 + blk.offset_y)
+        top_y = cy - total_h / 2.0
+        r, g, b = blk.color
 
-            pad_x = max(14.0, font_px * 0.35)
-            pad_y = max(10.0, font_px * 0.25)
-            blk.rect = (
+        min_x, max_x = width, 0.0
+        min_y, max_y = top_y, top_y + total_h
+        for li, ln in enumerate(lines):
+            segs = core._segments(ln)
+            line_w = 0.0
+            for seg, is_e in segs:
+                if is_e:
+                    line_w += len(core._emoji_clusters(seg)) * font_px * 1.15
+                else:
+                    line_w += draw.textlength(seg, font=font)
+            cur_x = cx - line_w / 2.0
+            min_x = min(min_x, cur_x)
+            max_x = max(max_x, cur_x + line_w)
+            base_y = top_y + li * line_h + font_px * 0.92
+            for seg, is_e in segs:
+                if is_e:
+                    core._draw_emoji(layer_pil, seg, efont, cur_x, base_y, font_px)
+                    cur_x += len(core._emoji_clusters(seg)) * font_px * 1.15
+                else:
+                    draw.text(
+                        (cur_x, top_y + li * line_h),
+                        seg,
+                        font=font,
+                        fill=(r, g, b, 255),
+                        stroke_width=stroke,
+                        stroke_fill=(0, 0, 0, 255),
+                    )
+                    cur_x += draw.textlength(seg, font=font)
+
+        pad_x = max(14.0, font_px * 0.35)
+        pad_y = max(10.0, font_px * 0.25)
+        rects.append(
+            (
                 max(0.0, (min_x - pad_x) / width),
                 max(0.0, (min_y - pad_y) / height),
                 min(1.0, (max_x + pad_x) / width),
                 min(1.0, (max_y + pad_y) / height),
             )
-        rgba = np.asarray(layer_pil)
-        bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+        )
+    rgba = np.asarray(layer_pil)
+    bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+    entry = (bgra, rects)
+    _TEXT_LAYER_CACHE[key] = entry
+    if len(_TEXT_LAYER_CACHE) > 32:
+        _TEXT_LAYER_CACHE.popitem(last=False)
+    return entry
+
+
+def preview_batch_item(
+    item: BatchItem,
+    wm: core.Watermark | None = None,
+    width: int = 1080,
+    height: int = 1920,
+    *,
+    current_t: float = 0.0,
+    duration: float = 5.0,
+    anti_copy_cfg=None,
+    frame_idx: int = 0,
+) -> np.ndarray:
+    frame = _get_adjusted_bg(item, width, height)
+    if item.kenburns and current_t > 0.0:
+        frac = max(0.0, min(1.0, float(current_t) / max(0.2, float(duration or 5.0))))
+        frame = _apply_kenburns_zoom(frame, 1.0 + 0.08 * frac)
+
+    blocks = item.ensure_blocks()
+    if blocks:
+        bgra, rects = _get_blocks_layer(blocks, width, height)
+        for blk, r in zip(blocks, rects):
+            blk.rect = r
         frame = core.apply_layer(frame, bgra)
     if wm and wm.enabled:
         wm_layer = core.render_watermark(width, height, wm)
         if wm_layer is not None:
             frame = core.apply_layer(frame, wm_layer)
+
+    if anti_copy_cfg is not None and getattr(anti_copy_cfg, "enabled", False):
+        import anti_copy
+
+        frame = anti_copy.get_preview_engine().apply_preview_frame(
+            frame,
+            anti_copy_cfg,
+            duration=max(0.5, float(duration or 5.0)),
+            current_t=float(current_t),
+            frame_idx=int(frame_idx),
+            has_sensitive_text=bool(blocks),
+        )
     return frame
 
 

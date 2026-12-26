@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import anti_copy
 import anti_copy_ui
 import core
 import profiles
@@ -46,6 +47,7 @@ class SceneSplitterPage(QWidget):
         self._active_workers: list[ui_common.Worker] = []
         self._cancelled: bool = False
         self._syncing_cut: bool = False
+        self._video_reader = ui_common.VideoFrameReader()
 
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -122,10 +124,21 @@ class SceneSplitterPage(QWidget):
         previews_row.setSpacing(12)
 
         self.lbl_before = self._make_preview_box("1ª Cena (antes do corte)")
-        self.lbl_after = self._make_preview_box("2ª Cena (será exportada)")
+        self.lbl_after = self._make_preview_box("2ª Cena — Resultado ao Vivo (exportado)")
         previews_row.addWidget(self.lbl_before[0], 1)
         previews_row.addWidget(self.lbl_after[0], 1)
         cl.addLayout(previews_row, 1)
+
+        self.player_bar = ui_common.RealtimePlayerBar(fps=25)
+        self.cb_play_second_only = QCheckBox("Só 2ª cena")
+        self.cb_play_second_only.setChecked(True)
+        self.cb_play_second_only.setToolTip("Reproduz em loop apenas a 2ª cena a partir do corte (exatamente o trecho exportado)")
+        self.cb_play_second_only.toggled.connect(self._sync_player_range)
+        self.player_bar.add_right_widget(self.cb_play_second_only)
+        self.player_bar.timeChanged.connect(self._on_player_time_changed)
+        self.player_bar.set_time_mapper(self._map_playback_time)
+        cl.addWidget(self.player_bar)
+        anti_copy_ui.get_store().changed.connect(self._on_anticopy_changed)
 
         # Barra de controle do ponto de corte
         cut_bar = QFrame()
@@ -187,6 +200,7 @@ class SceneSplitterPage(QWidget):
 
         self.cb_keep_audio = QCheckBox("Manter áudio original")
         self.cb_keep_audio.setChecked(True)
+        self.cb_keep_audio.toggled.connect(self._sync_player_range)
         rl.addWidget(self.cb_keep_audio)
 
         self.cb_clean_meta = QCheckBox("Limpar metadados (EXIF/encoder)")
@@ -316,6 +330,8 @@ class SceneSplitterPage(QWidget):
         self._log(f"{added} vídeo(s) encontrados em {Path(folder).name}.")
 
     def _clear_list(self) -> None:
+        self.player_bar.stop(reset=True)
+        self._video_reader.close()
         self.items.clear()
         self.current_idx = -1
         self._refresh_list()
@@ -341,6 +357,7 @@ class SceneSplitterPage(QWidget):
             self.video_list.setCurrentRow(0)
 
     def _select_item(self, row: int) -> None:
+        self.player_bar.stop(reset=True)
         self.current_idx = row
         if not (0 <= row < len(self.items)):
             return
@@ -349,7 +366,66 @@ class SceneSplitterPage(QWidget):
             self._detect_single(row)
         else:
             self._sync_cut_controls(it)
+            self._sync_player_range(reset=True)
             self._preview_timer.start()
+
+    def _sync_player_range(self, _checked: bool = False, *, reset: bool = False) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        dur = max(0.5, float(it.duration or self._video_reader.duration(it.video_path) or 10.0))
+        if self.cb_play_second_only.isChecked():
+            st = max(0.0, min(float(it.cut), max(0.0, dur - 0.15)))
+            self.player_bar.set_range(st, dur, reset_to_start=reset)
+        else:
+            self.player_bar.set_range(0.0, dur, reset_to_start=reset)
+        self.player_bar.set_audio_source(
+            it.video_path,
+            offset_s=0.0,
+            enabled=self.cb_keep_audio.isChecked(),
+        )
+        if not self.player_bar.is_playing:
+            self._render_live_after(self.player_bar.current_time)
+
+    def _map_playback_time(self, t: float) -> float:
+        if not (0 <= self.current_idx < len(self.items)):
+            return t
+        ac_cfg = self.anti_copy_ctrl.get_config()
+        if not ac_cfg.enabled:
+            return t
+        it = self.items[self.current_idx]
+        dur = max(0.5, float(it.duration or 5.0))
+        base = float(it.cut) if self.cb_play_second_only.isChecked() else 0.0
+        rel_dur = max(0.5, dur - base)
+        plan = anti_copy.get_preview_engine().get_preview_plan(
+            ac_cfg,
+            duration=rel_dur,
+            has_audio=self.cb_keep_audio.isChecked(),
+            has_sensitive_text=False,
+        )
+        rel_t = max(0.0, t - base)
+        mapped_rel = anti_copy.get_preview_engine().next_time_skipping_cuts(plan, rel_t)
+        return base + mapped_rel
+
+    def _on_anticopy_changed(self, _cfg) -> None:
+        if 0 <= self.current_idx < len(self.items):
+            self._render_live_after(self.player_bar.current_time)
+
+    def _on_player_time_changed(self, t: float) -> None:
+        self._render_live_after(t)
+
+    def pause_playback(self) -> None:
+        self.player_bar.pause()
+
+    def shutdown(self) -> None:
+        self.player_bar.shutdown()
+        if self._preview_timer.isActive():
+            self._preview_timer.stop()
+        self._video_reader.close()
+        try:
+            anti_copy_ui.get_store().changed.disconnect(self._on_anticopy_changed)
+        except Exception:
+            pass
 
     def _sync_cut_controls(self, it: video_tools.SceneSplitItem) -> None:
         self._syncing_cut = True
@@ -379,6 +455,7 @@ class SceneSplitterPage(QWidget):
             self._refresh_list()
             if self.current_idx == row:
                 self._sync_cut_controls(it)
+                self._sync_player_range(reset=True)
                 self._preview_timer.start()
 
         self._run_async(_work, _done, lambda err: self._log(f"Falha ao detectar corte de {Path(vpath).name}: {err}"))
@@ -411,6 +488,7 @@ class SceneSplitterPage(QWidget):
             self._refresh_list()
             if 0 <= self.current_idx < len(self.items):
                 self._sync_cut_controls(self.items[self.current_idx])
+                self._sync_player_range(reset=True)
                 self._preview_timer.start()
             self._log(f"✓ Cortes detectados em {ok}/{len(items_snapshot)} vídeos.")
 
@@ -429,6 +507,7 @@ class SceneSplitterPage(QWidget):
         self.cut_slider.setValue(int(round(val * 100)))
         self.dur_lbl.setText(f"Duração: {it.duration:.2f}s (2ª cena: {max(0.0, it.duration - it.cut):.2f}s)")
         self._syncing_cut = False
+        self._sync_player_range(reset=False)
         self._preview_timer.start()
 
     def _on_cut_slider_changed(self, val: int) -> None:
@@ -441,6 +520,7 @@ class SceneSplitterPage(QWidget):
         self.cut_spin.setValue(sec)
         self.dur_lbl.setText(f"Duração: {it.duration:.2f}s (2ª cena: {max(0.0, it.duration - it.cut):.2f}s)")
         self._syncing_cut = False
+        self._sync_player_range(reset=False)
         self._preview_timer.start()
 
     def _nudge_cut(self, delta: float) -> None:
@@ -450,28 +530,55 @@ class SceneSplitterPage(QWidget):
         new_val = max(0.0, min(max(0.5, it.duration or 60.0), it.cut + delta))
         self.cut_spin.setValue(new_val)
 
+    def _set_box_bgr(self, lbl: QLabel, bgr, empty_msg: str) -> None:
+        if bgr is None:
+            lbl.setPixmap(QPixmap())
+            lbl.setText(empty_msg)
+            return
+        mode = (
+            Qt.TransformationMode.FastTransformation
+            if self.player_bar.is_playing
+            else Qt.TransformationMode.SmoothTransformation
+        )
+        pix = QPixmap.fromImage(ui_common.to_qimage(bgr)).scaled(
+            lbl.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            mode,
+        )
+        lbl.setPixmap(pix)
+
+    def _render_live_after(self, t: float) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        bgr = self._video_reader.read_at(it.video_path, t)
+        if bgr is not None:
+            ac_cfg = self.anti_copy_ctrl.get_config()
+            if ac_cfg.enabled:
+                dur = max(0.5, float(it.duration or 5.0))
+                base = float(it.cut) if self.cb_play_second_only.isChecked() else 0.0
+                rel_dur = max(0.5, dur - base)
+                bgr = anti_copy.get_preview_engine().apply_preview_frame(
+                    bgr,
+                    ac_cfg,
+                    duration=rel_dur,
+                    current_t=max(0.0, float(t) - base),
+                    frame_idx=self.player_bar.frame_index,
+                    has_sensitive_text=False,
+                )
+        self._set_box_bgr(self.lbl_after[1], bgr, f"Frame indisponível ({t:.2f}s)")
+
     def _render_frames_now(self) -> None:
         if not (0 <= self.current_idx < len(self.items)):
             return
         it = self.items[self.current_idx]
         t_before = max(0.0, it.cut - 0.12)
-        t_after = min(max(0.0, (it.duration or it.cut + 1.0) - 0.05), it.cut + 0.12)
-
-        def _set_frame(lbl: QLabel, t: float) -> None:
-            bgr = core.read_frame(it.video_path, t)
-            if bgr is None:
-                lbl.setPixmap(QPixmap())
-                lbl.setText(f"Frame indisponível ({t:.2f}s)")
-                return
-            pix = QPixmap.fromImage(ui_common.to_qimage(bgr)).scaled(
-                lbl.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            lbl.setPixmap(pix)
-
-        _set_frame(self.lbl_before[1], t_before)
-        _set_frame(self.lbl_after[1], t_after)
+        bgr_before = core.read_frame(it.video_path, t_before)
+        self._set_box_bgr(self.lbl_before[1], bgr_before, f"Frame indisponível ({t_before:.2f}s)")
+        t_after = self.player_bar.current_time
+        if t_after < it.cut and self.cb_play_second_only.isChecked():
+            t_after = min(max(0.0, (it.duration or it.cut + 1.0) - 0.05), it.cut + 0.12)
+        self._render_live_after(t_after)
 
     def _pick_output_dir(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Pasta de saída", self.out_dir_edit.text())
@@ -486,6 +593,7 @@ class SceneSplitterPage(QWidget):
         if not self.items:
             QMessageBox.information(self, "Lista vazia", "Adicione vídeos antes de separar as cenas.")
             return
+        self.pause_playback()
         out_dir = self.out_dir_edit.text().strip() or str(RAIZ / "edicoes" / "cenas_separadas")
         export_first = self.cb_export_first.isChecked()
         keep_audio = self.cb_keep_audio.isChecked()

@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import anti_copy
 import anti_copy_ui
 import batch_create
 import core
@@ -53,6 +54,9 @@ class SwapVideoPage(QWidget):
         self._active_workers: list[ui_common.Worker] = []
         self._cancelled: bool = False
         self._syncing: bool = False
+        self._ref_reader = ui_common.VideoFrameReader()
+        self._mod_reader = ui_common.VideoFrameReader()
+        self._caption_cache: tuple[tuple, object] | None = None
 
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -181,11 +185,17 @@ class SwapVideoPage(QWidget):
 
         prev_row = QHBoxLayout()
         prev_row.setSpacing(12)
-        self.ref_box = self._make_preview_box("Reel de Referência (cena mantida)")
-        self.mod_box = self._make_preview_box("Vídeo da Modelo (cena substituta)")
+        self.ref_box = self._make_preview_box("Reel Original (Referência)")
+        self.mod_box = self._make_preview_box("Resultado ao Vivo (Troca + Legenda + Anti-Cópia)")
         prev_row.addWidget(self.ref_box[0], 1)
         prev_row.addWidget(self.mod_box[0], 1)
         cl.addLayout(prev_row, 1)
+
+        self.player_bar = ui_common.RealtimePlayerBar(fps=25, show_ratio=True)
+        self.player_bar.timeChanged.connect(self._on_player_time_changed)
+        self.player_bar.set_time_mapper(self._map_playback_time)
+        cl.addWidget(self.player_bar)
+        anti_copy_ui.get_store().changed.connect(self._on_anticopy_changed)
 
         cut_bar = QFrame()
         cut_bar.setStyleSheet("QFrame { background: #161922; border: 1px solid #2A2F3D; border-radius: 10px; }")
@@ -464,15 +474,79 @@ class SwapVideoPage(QWidget):
             self.queue_list.setCurrentRow(0)
 
     def _select_item(self, row: int) -> None:
+        self.player_bar.stop(reset=True)
         self.current_idx = row
         if not (0 <= row < len(self.items)):
             return
         it = self.items[row]
         self._sync_inspector(it)
+        self._sync_player_for_item(it, reset=True)
         if it.cut <= 0:
             self._detect_current_cut()
         else:
             self._preview_timer.start()
+
+    def _compute_total_duration(self, it: video_tools.SwapVideoItem) -> tuple[float, float, float]:
+        ref_dur = self._ref_reader.duration(it.ref_reel)
+        if ref_dur <= 0.1:
+            try:
+                ref_dur = float(core.probe(it.ref_reel).duration or 5.0)
+            except Exception:
+                ref_dur = 5.0
+        mod_dur = self._mod_reader.duration(it.model_video)
+        if mod_dur <= 0.1:
+            try:
+                mod_dur = float(core.probe(it.model_video).duration or 3.0)
+            except Exception:
+                mod_dur = 3.0
+        if it.replace_part == "second" and it.duration_mode != "match_ref":
+            total_dur = max(0.5, float(it.cut) + max(0.2, mod_dur))
+        else:
+            total_dur = max(0.5, ref_dur)
+        return total_dur, max(0.2, ref_dur), max(0.2, mod_dur)
+
+    def _sync_player_for_item(self, it: video_tools.SwapVideoItem, *, reset: bool = False) -> None:
+        total_dur, _, _ = self._compute_total_duration(it)
+        self.player_bar.set_range(0.0, total_dur, reset_to_start=reset)
+        aud_path = it.ref_reel if it.keep_ref_audio else it.model_video
+        self.player_bar.set_audio_source(aud_path, offset_s=0.0, enabled=True)
+
+    def _map_playback_time(self, t: float) -> float:
+        if not (0 <= self.current_idx < len(self.items)):
+            return t
+        ac_cfg = self.anti_copy_ctrl.get_config()
+        if not ac_cfg.enabled:
+            return t
+        it = self.items[self.current_idx]
+        total_dur, _, _ = self._compute_total_duration(it)
+        plan = anti_copy.get_preview_engine().get_preview_plan(
+            ac_cfg,
+            duration=total_dur,
+            has_audio=True,
+            has_sensitive_text=bool((it.caption or "").strip()),
+        )
+        return anti_copy.get_preview_engine().next_time_skipping_cuts(plan, t)
+
+    def _on_anticopy_changed(self, _cfg) -> None:
+        if 0 <= self.current_idx < len(self.items):
+            self._render_live_at(self.player_bar.current_time)
+
+    def _on_player_time_changed(self, t: float) -> None:
+        self._render_live_at(t)
+
+    def pause_playback(self) -> None:
+        self.player_bar.pause()
+
+    def shutdown(self) -> None:
+        self.player_bar.shutdown()
+        if self._preview_timer.isActive():
+            self._preview_timer.stop()
+        self._ref_reader.close()
+        self._mod_reader.close()
+        try:
+            anti_copy_ui.get_store().changed.disconnect(self._on_anticopy_changed)
+        except Exception:
+            pass
 
     def _sync_inspector(self, it: video_tools.SwapVideoItem) -> None:
         self._syncing = True
@@ -504,6 +578,7 @@ class SwapVideoPage(QWidget):
             self.role_banner.setText("Fluxo: [1ª cena = Vídeo da Modelo]  ➜  [2ª cena = Reel de Referência]")
         else:
             self.role_banner.setText("Fluxo: [1ª cena = Reel de Referência]  ➜  [2ª cena = Vídeo da Modelo]")
+        self._sync_player_for_item(it, reset=False)
         self._preview_timer.start()
 
     def _detect_current_cut(self) -> None:
@@ -521,6 +596,7 @@ class SwapVideoPage(QWidget):
             self._refresh_queue()
             if self.current_idx == row:
                 self._sync_inspector(it)
+                self._sync_player_for_item(it, reset=False)
                 self._preview_timer.start()
 
         self._run_async(_work, _done, lambda err: self._log(f"Falha ao detectar corte: {err}"))
@@ -540,27 +616,90 @@ class SwapVideoPage(QWidget):
         self._refresh_queue()
         self._log(f"Opções aplicadas a todos os {len(self.items)} item(ns) da fila.")
 
-    def _render_preview_now(self) -> None:
+    def _get_caption_layer(self, caption: str, w: int, h: int):
+        cap = (caption or "").strip()
+        if not cap:
+            return None
+        key = (w, h, cap)
+        if self._caption_cache is not None and self._caption_cache[0] == key:
+            return self._caption_cache[1]
+        ts = core.TextSettings(mode="write", text=cap)
+        layer = core.render_text_layer(w, h, ts)
+        self._caption_cache = (key, layer)
+        return layer
+
+    def _draw_pixmap(self, lbl: QLabel, bgr) -> None:
+        if bgr is None:
+            lbl.setPixmap(QPixmap())
+            lbl.setText("Sem prévia")
+            return
+        mode = (
+            Qt.TransformationMode.FastTransformation
+            if self.player_bar.is_playing
+            else Qt.TransformationMode.SmoothTransformation
+        )
+        pix = QPixmap.fromImage(ui_common.to_qimage(bgr)).scaled(
+            lbl.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            mode,
+        )
+        lbl.setPixmap(pix)
+
+    def _render_live_at(self, t: float) -> None:
         if not (0 <= self.current_idx < len(self.items)):
             return
         it = self.items[self.current_idx]
-        ref_t = (it.cut + 0.2) if it.replace_part == "first" else max(0.0, it.cut - 0.2)
+        total_dur, ref_dur, mod_dur = self._compute_total_duration(it)
+        t_cur = max(0.0, float(t))
+        cut = max(0.0, float(it.cut))
 
-        def _draw(lbl: QLabel, path: str, t: float) -> None:
-            bgr = core.read_frame(path, t)
-            if bgr is None:
-                lbl.setPixmap(QPixmap())
-                lbl.setText("Sem prévia")
-                return
-            pix = QPixmap.fromImage(ui_common.to_qimage(bgr)).scaled(
-                lbl.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            lbl.setPixmap(pix)
+        # Lado esquerdo: frame sincronizado do Reel original de referência
+        ref_t = min(t_cur, max(0.0, ref_dur - 0.03))
+        ref_bgr = self._ref_reader.read_at(it.ref_reel, ref_t)
+        self._draw_pixmap(self.ref_box[1], ref_bgr)
 
-        _draw(self.ref_box[1], it.ref_reel, ref_t)
-        _draw(self.mod_box[1], it.model_video, 0.25)
+        # Lado direito: resultado combinado em tempo real (cena ativa + legenda + Anti-Cópia)
+        out_w, out_h = 540, 960
+        if it.replace_part == "first":
+            in_model = t_cur < cut
+            if in_model:
+                mod_t = (t_cur % mod_dur) if mod_dur > 0.1 else 0.0
+                src = self._mod_reader.read_at(it.model_video, mod_t)
+                res = core.fit_photo(src, out_w, out_h, mode=it.fit) if src is not None else None
+            else:
+                res = core.fit_photo(ref_bgr, out_w, out_h, mode="cover") if ref_bgr is not None else None
+        else:
+            in_model = t_cur >= cut
+            if in_model:
+                rel_t = max(0.0, t_cur - cut)
+                mod_t = (rel_t % mod_dur) if (it.duration_mode == "match_ref" and mod_dur > 0.1) else min(rel_t, max(0.0, mod_dur - 0.03))
+                src = self._mod_reader.read_at(it.model_video, mod_t)
+                res = core.fit_photo(src, out_w, out_h, mode=it.fit) if src is not None else None
+            else:
+                res = core.fit_photo(ref_bgr, out_w, out_h, mode="cover") if ref_bgr is not None else None
+
+        if res is not None:
+            cap = (it.caption or "").strip()
+            if cap:
+                layer = self._get_caption_layer(cap, out_w, out_h)
+                if layer is not None:
+                    res = core.apply_layer(res, layer)
+            ac_cfg = self.anti_copy_ctrl.get_config()
+            if ac_cfg.enabled:
+                res = anti_copy.get_preview_engine().apply_preview_frame(
+                    res,
+                    ac_cfg,
+                    duration=total_dur,
+                    current_t=t_cur,
+                    frame_idx=self.player_bar.frame_index,
+                    has_sensitive_text=bool(cap),
+                )
+        self._draw_pixmap(self.mod_box[1], res)
+
+    def _render_preview_now(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        self._render_live_at(self.player_bar.current_time)
 
     def _pick_output_dir(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Pasta de saída", self.out_dir_edit.text())
@@ -575,6 +714,7 @@ class SwapVideoPage(QWidget):
         if not self.items:
             QMessageBox.information(self, "Fila vazia", "Monte a fila antes de exportar.")
             return
+        self.pause_playback()
         out_dir = Path(self.out_dir_edit.text().strip() or str(RAIZ / "edicoes" / "trocar_video"))
         clean = self.cb_clean_meta.isChecked()
         ac_cfg = self.anti_copy_ctrl.get_config()

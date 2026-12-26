@@ -1011,7 +1011,7 @@ class PlaywrightFlowDriver:
                         p.wait_for_timeout(random.randint(600, 1000))
                         uploaded_count += 1
                     except Exception as exc:
-                        logger.warning("Falha no upload direto de ingrediente (%s): %s", fpath, exc)
+                        logger.warning("Falha no upload direto de ingrediente (%s): %s", ing, exc)
                         break
 
         # 2) Se não havia input[type="file"] (ou falhou), clica no botão '+' / 'add_2' / 'Upload'
@@ -1289,7 +1289,7 @@ class PlaywrightFlowDriver:
                             dl = dl_2k.value
                             break
                     except Exception as exc:
-                        logger.debug("Opção de download 2K indisponível (%s): %s", sel_2k, exc)
+                        logger.debug("Opção de download 2K indisponível (%s): %s", sel, exc)
                         continue
                 if dl is None:
                     try:

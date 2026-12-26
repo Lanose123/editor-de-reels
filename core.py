@@ -1434,7 +1434,7 @@ def _original_emoji(pool: list | None, ch: str) -> Image.Image | None:
                     bb = im.getbbox()
                     return im.crop(bb) if bb else None
                 except Exception as exc:
-                    logger.debug("Falha ao renderizar emoji via Qt6 (%r): %s", cluster, exc)
+                    logger.debug("Falha ao decodificar PNG de emoji original (%r): %s", item_e, exc)
                     return None
     return None
 
@@ -1599,11 +1599,32 @@ def render_text_layer(w: int, h: int, settings: TextSettings) -> np.ndarray | No
     return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGBA2BGRA)
 
 
+_JOB_LAYER_CACHE: dict[tuple, np.ndarray | None] = {}
+
+
 def _job_layer(info: "VideoInfo", ts: TextSettings) -> np.ndarray | None:
     if ts.mode == "write":
-        return render_text_layer(info.width, info.height, ts)
+        key = (
+            "write", info.width, info.height, ts.text, ts.font_size,
+            round(float(ts.pos_y), 4), ts.style, tuple(ts.color),
+        )
+        if key not in _JOB_LAYER_CACHE:
+            if len(_JOB_LAYER_CACHE) > 24:
+                _JOB_LAYER_CACHE.clear()
+            _JOB_LAYER_CACHE[key] = render_text_layer(info.width, info.height, ts)
+        return _JOB_LAYER_CACHE[key]
     if uses_rewrite(ts):
-        return render_rewrite_layer(info.width, info.height, ts)
+        key = (
+            "rewrite", info.width, info.height, ts.phrase,
+            round(float(getattr(ts, "font_scale", 1.0)), 3),
+            round(float(ts.pos_y), 4), ts.font_size, tuple(ts.color),
+            ts.outline, json.dumps(ts.layouts or [], sort_keys=True, default=str),
+        )
+        if key not in _JOB_LAYER_CACHE:
+            if len(_JOB_LAYER_CACHE) > 24:
+                _JOB_LAYER_CACHE.clear()
+            _JOB_LAYER_CACHE[key] = render_rewrite_layer(info.width, info.height, ts)
+        return _JOB_LAYER_CACHE[key]
     return None
 
 
@@ -1859,10 +1880,19 @@ def _cached_photo(path: str) -> np.ndarray:
     return _PHOTO_CACHE[path]
 
 
-def preview(job: Job, t: float, wm: Watermark | None = None, photo_cache: dict[str, np.ndarray] | None = None) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Retorna (quadro original, quadro resultado) no instante t."""
+def preview(
+    job: Job,
+    t: float,
+    wm: Watermark | None = None,
+    photo_cache: dict[str, np.ndarray] | None = None,
+    *,
+    orig_frame: np.ndarray | None = None,
+    anti_copy_cfg=None,
+    frame_idx: int = 0,
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Retorna (quadro original, quadro resultado) no instante t, com Anti-Cópia ao vivo opcional."""
     info = job.info or probe(job.reel)
-    orig = read_frame(job.reel, t)
+    orig = orig_frame if orig_frame is not None else read_frame(job.reel, t)
     if orig is None:
         return None, None
     if t > job.cut or not job.photo:
@@ -1879,6 +1909,21 @@ def preview(job: Job, t: float, wm: Watermark | None = None, photo_cache: dict[s
 
     if wm and wm.enabled:
         res = apply_layer(res, render_watermark(info.width, info.height, wm))
+
+    if anti_copy_cfg is not None and getattr(anti_copy_cfg, "enabled", False):
+        import anti_copy
+
+        has_sensitive = bool(getattr(anti_copy_cfg, "has_sensitive_text", False)) or (
+            job.text.mode != "none" and bool((job.text.text or "").strip() or job.text.boxes)
+        )
+        res = anti_copy.get_preview_engine().apply_preview_frame(
+            res,
+            anti_copy_cfg,
+            duration=float(info.duration or 5.0),
+            current_t=float(t),
+            frame_idx=int(frame_idx),
+            has_sensitive_text=has_sensitive,
+        )
     return orig, res
 
 
@@ -1900,7 +1945,7 @@ def video_encoder() -> list[str]:
                 _ENCODER_CACHE = opts
                 return list(opts)
         except Exception as exc:
-            logger.debug("Teste de encoder FFmpeg %s falhou: %s", name, exc)
+            logger.debug("Teste de encoder FFmpeg %s falhou: %s", enc, exc)
     _ENCODER_CACHE = _encoder_opts("libx264")
     return list(_ENCODER_CACHE)
 
@@ -1952,7 +1997,7 @@ def sw_video_encoder() -> list[str]:
                 _SW_ENCODER_CACHE = opts
                 return list(opts)
         except Exception as exc:
-            logger.debug("Teste de encoder SW FFmpeg %s falhou: %s", name, exc)
+            logger.debug("Teste de encoder SW FFmpeg %s falhou: %s", enc, exc)
     _SW_ENCODER_CACHE = _encoder_opts("libx264")
     return list(_SW_ENCODER_CACHE)
 

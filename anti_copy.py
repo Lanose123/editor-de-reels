@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -553,24 +554,17 @@ def build_anti_copy_plan(
     )
 
 
-def build_overlay_png(
-    out_path: str | Path,
+def build_overlay_image(
     width: int,
     height: int,
     *,
     text: str = "",
     opacity: float = MIN_OVERLAY_OPACITY,
     seed: int | None = None,
-) -> Path:
-    """Gera PNG RGBA translúcido regerado por render (Pillow) com textura de baixa e alta frequência.
-
-    Usa gradiente luminoso assimétrico suave + moldura/micro-partículas + selo textual opcional,
-    impactando os coeficientes de baixa frequência do pHash sem poluir visualmente o vídeo.
-    """
+):
+    """Gera imagem PIL RGBA translúcida em memória (reutilizada no render FFmpeg e no preview ao vivo)."""
     from PIL import Image, ImageDraw, ImageFont
 
-    dst = Path(out_path)
-    dst.parent.mkdir(parents=True, exist_ok=True)
     w = max(64, int(width))
     h = max(64, int(height))
     op = max(MIN_OVERLAY_OPACITY, min(MAX_OVERLAY_OPACITY, float(opacity)))
@@ -654,6 +648,22 @@ def build_overlay_png(
         draw.text((tx + 1, ty + 1), label, font=font, fill=(0, 0, 0, alpha_soft))
         draw.text((tx, ty), label, font=font, fill=(255, 255, 255, alpha_main))
 
+    return img
+
+
+def build_overlay_png(
+    out_path: str | Path,
+    width: int,
+    height: int,
+    *,
+    text: str = "",
+    opacity: float = MIN_OVERLAY_OPACITY,
+    seed: int | None = None,
+) -> Path:
+    """Gera PNG RGBA translúcido regerado por render (Pillow) com textura de baixa e alta frequência."""
+    dst = Path(out_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    img = build_overlay_image(width, height, text=text, opacity=opacity, seed=seed)
     tmp = dst.with_suffix(dst.suffix + ".tmp")
     img.save(str(tmp), format="PNG")
     os.replace(tmp, dst)
@@ -1110,3 +1120,274 @@ def apply_anti_copy(
                 except OSError:
                     pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+# =============================================================================
+# Motor de Preview em Tempo Real (Anti-Cópia ao vivo por frame)
+# =============================================================================
+
+
+class AntiCopyPreviewEngine:
+    """Aplica todas as alterações visuais do Anti-Cópia em tempo real sobre frames BGR.
+
+    Mantém cache thread-safe de:
+    - `AntiCopyPlan` determinístico (estável durante o playback/arraste de sliders)
+    - Máscara de overlay BGRA pré-composta em RAM (zero I/O de disco por frame)
+    - Banco de 8 máscaras leves de ruído temporal (~0.3 ms por frame)
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._plan_cache: dict[tuple, AntiCopyPlan] = {}
+        self._overlay_cache: dict[tuple, tuple] = {}
+        self._noise_cache: dict[tuple, list] = {}
+
+    def clear_cache(self) -> None:
+        with self._lock:
+            self._plan_cache.clear()
+            self._overlay_cache.clear()
+            self._noise_cache.clear()
+
+    def get_preview_plan(
+        self,
+        cfg: AntiCopyConfig,
+        *,
+        duration: float = 5.0,
+        has_audio: bool = True,
+        has_sensitive_text: bool = False,
+    ) -> AntiCopyPlan:
+        """Retorna um `AntiCopyPlan` estável em cache para a prévia em tempo real."""
+        dur_bucket = round(max(0.5, float(duration or 5.0)), 1)
+        eff_seed = int(cfg.seed) if cfg.seed is not None else 1337
+        key = (
+            bool(cfg.hsl_shift),
+            bool(cfg.mirror_base),
+            str(cfg.flip_mode),
+            bool(cfg.random_unmirror_flips),
+            bool(has_sensitive_text or cfg.has_sensitive_text),
+            bool(cfg.micro_cuts_silences),
+            bool(cfg.crop_zoom),
+            bool(cfg.temporal_noise),
+            bool(cfg.light_overlay),
+            round(float(cfg.overlay_opacity), 3),
+            dur_bucket,
+            bool(has_audio),
+            eff_seed,
+        )
+        with self._lock:
+            cached = self._plan_cache.get(key)
+            if cached is not None:
+                return cached
+
+        c_eff = AntiCopyConfig.from_dict(cfg.to_dict())
+        c_eff.enabled = True
+        c_eff.has_sensitive_text = bool(has_sensitive_text or cfg.has_sensitive_text)
+        c_eff.seed = eff_seed
+        plan = build_anti_copy_plan(
+            dur_bucket,
+            has_audio=has_audio,
+            silences=[],
+            cfg=c_eff,
+            attempt=1,
+        )
+        with self._lock:
+            if len(self._plan_cache) > 64:
+                self._plan_cache.clear()
+            self._plan_cache[key] = plan
+        return plan
+
+    @staticmethod
+    def is_flipped_at(plan: AntiCopyPlan, t: float) -> bool:
+        if plan.segments:
+            for seg in plan.segments:
+                if seg.start <= t <= seg.end:
+                    return bool(seg.flipped)
+            return bool(plan.segments[-1].flipped)
+        return bool(plan.global_flipped)
+
+    @staticmethod
+    def next_time_skipping_cuts(plan: AntiCopyPlan, t: float) -> float:
+        """Se `t` cair dentro de um micro-corte removido, avança para o fim do corte."""
+        cur = float(t)
+        for cs, ce in plan.cuts_removed:
+            if cs <= cur < ce:
+                return float(ce)
+        return cur
+
+    def _get_overlay_arrays(
+        self,
+        width: int,
+        height: int,
+        *,
+        text: str,
+        opacity: float,
+        seed: int,
+    ):
+        import numpy as np
+
+        key = (int(width), int(height), str(text or ""), round(float(opacity), 3), int(seed))
+        with self._lock:
+            cached = self._overlay_cache.get(key)
+            if cached is not None:
+                return cached
+
+        pil_rgba = build_overlay_image(width, height, text=text, opacity=opacity, seed=seed)
+        rgba = np.asarray(pil_rgba, dtype=np.uint8)
+        # Pré-multiplica RGBA -> (ov_premul_bgr_f32, inv_alpha_f32) uma única vez no cache
+        alpha = rgba[:, :, 3:4].astype(np.float32) * (1.0 / 255.0)
+        ov_premul = rgba[:, :, [2, 1, 0]].astype(np.float32) * alpha
+        inv_alpha = 1.0 - alpha
+        entry = (ov_premul, inv_alpha)
+        with self._lock:
+            if len(self._overlay_cache) > 24:
+                self._overlay_cache.clear()
+            self._overlay_cache[key] = entry
+        return entry
+
+    def _get_noise_bank(self, width: int, height: int, strength: int):
+        import numpy as np
+
+        s = max(1, min(14, int(strength)))
+        key = (int(width), int(height), s)
+        with self._lock:
+            cached = self._noise_cache.get(key)
+            if cached is not None:
+                return cached
+
+        rng_np = np.random.default_rng(2026 + s * 97)
+        # 8 máscaras compactas int8 reutilizadas ciclicamente por frame_idx (reproduz allf=t+u)
+        amp = max(2, min(32, int(round(s * 1.4))))
+        bank = [
+            rng_np.integers(-amp, amp + 1, size=(height, width, 1), dtype=np.int8)
+            for _ in range(8)
+        ]
+        with self._lock:
+            if len(self._noise_cache) > 16:
+                self._noise_cache.clear()
+            self._noise_cache[key] = bank
+        return bank
+
+    def apply_preview_frame(
+        self,
+        bgr_frame,
+        cfg: AntiCopyConfig | None,
+        *,
+        duration: float = 5.0,
+        current_t: float = 0.0,
+        frame_idx: int = 0,
+        has_sensitive_text: bool = False,
+        plan: AntiCopyPlan | None = None,
+    ):
+        """Aplica em tempo real flip condicional, crop 5–10%, HSL, ruído temporal e overlay translúcido."""
+        if bgr_frame is None or cfg is None or not cfg.enabled:
+            return bgr_frame
+
+        import numpy as np
+
+        h, w = bgr_frame.shape[:2]
+        if h < 16 or w < 16:
+            return bgr_frame
+
+        pl = plan or self.get_preview_plan(
+            cfg,
+            duration=duration,
+            has_audio=True,
+            has_sensitive_text=has_sensitive_text,
+        )
+        out = bgr_frame
+
+        # 1) Flip horizontal condicional (view zero-copy até o próximo estágio)
+        if self.is_flipped_at(pl, current_t):
+            out = out[:, ::-1, :]
+
+        # 2) Crop leve (5–10%) descentrado + resize de volta ao quadro
+        if cfg.crop_zoom and pl.crop_pct > 0.001:
+            cw = max(16, int(round(w * (1.0 - pl.crop_pct))) & ~1)
+            ch = max(16, int(round(h * (1.0 - pl.crop_pct))) & ~1)
+            cx = max(0, min(w - cw, int(round((w - cw) * pl.crop_ox_frac))))
+            cy = max(0, min(h - ch, int(round((h - ch) * pl.crop_oy_frac))))
+            cropped = out[cy : cy + ch, cx : cx + cw]
+            try:
+                import cv2
+
+                out = cv2.resize(cropped, (w, h), interpolation=cv2.INTER_LINEAR)
+            except ImportError:
+                from PIL import Image
+
+                pil_c = Image.fromarray(np.ascontiguousarray(cropped[:, :, ::-1]))
+                out = np.asarray(pil_c.resize((w, h), Image.Resampling.BILINEAR), dtype=np.uint8)[:, :, ::-1]
+
+        # 3) HSL (matiz/saturação via LUT uint8 no cv2 quando disponível)
+        do_hsl = bool(
+            cfg.hsl_shift
+            and (
+                abs(pl.hue_deg) > 0.01
+                or abs(pl.saturation - 1.0) > 0.001
+                or abs(pl.brightness) > 0.001
+                or abs(pl.contrast - 1.0) > 0.001
+            )
+        )
+        need_float_sat = False
+        if do_hsl and (abs(pl.hue_deg) > 0.01 or abs(pl.saturation - 1.0) > 0.001):
+            try:
+                import cv2
+
+                hsv = cv2.cvtColor(np.ascontiguousarray(out), cv2.COLOR_BGR2HSV)
+                h_shift = int(round(pl.hue_deg / 2.0))
+                if h_shift != 0:
+                    lut_h = ((np.arange(256, dtype=np.int16) + h_shift) % 180).astype(np.uint8)
+                    hsv[:, :, 0] = cv2.LUT(hsv[:, :, 0], lut_h)
+                if abs(pl.saturation - 1.0) > 0.001:
+                    lut_s = np.clip(np.arange(256, dtype=np.float32) * float(pl.saturation), 0, 255).astype(np.uint8)
+                    hsv[:, :, 1] = cv2.LUT(hsv[:, :, 1], lut_s)
+                out = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+            except ImportError:
+                need_float_sat = True
+
+        # 4) Passe único float32 in-place: brilho/contraste + ruído temporal + overlay pré-multiplicado
+        do_bc = bool(do_hsl and (abs(pl.contrast - 1.0) > 0.001 or abs(pl.brightness) > 0.001))
+        do_noise = bool(cfg.temporal_noise and pl.noise_strength > 0)
+        do_overlay = bool(cfg.light_overlay)
+
+        if need_float_sat or do_bc or do_noise or do_overlay:
+            f = out.astype(np.float32)
+            if need_float_sat:
+                lum = (0.114 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.299 * f[:, :, 2])[:, :, None]
+                f -= lum
+                f *= float(pl.saturation)
+                f += lum
+            if do_bc:
+                c_val = float(pl.contrast)
+                b_off = 127.5 * (1.0 - c_val) + float(pl.brightness) * 255.0
+                f *= c_val
+                f += b_off
+            if do_noise:
+                bank = self._get_noise_bank(w, h, pl.noise_strength)
+                f += bank[int(frame_idx) % len(bank)]
+            if do_overlay:
+                ov_premul, inv_alpha = self._get_overlay_arrays(
+                    w,
+                    h,
+                    text=cfg.overlay_text,
+                    opacity=pl.overlay_opacity,
+                    seed=pl.overlay_seed,
+                )
+                f *= inv_alpha
+                f += ov_premul
+            np.clip(f, 0.0, 255.0, out=f)
+            return f.astype(np.uint8)
+
+        return np.ascontiguousarray(out.copy())
+
+
+_PREVIEW_ENGINE: AntiCopyPreviewEngine | None = None
+_PREVIEW_LOCK = threading.Lock()
+
+
+def get_preview_engine() -> AntiCopyPreviewEngine:
+    global _PREVIEW_ENGINE
+    with _PREVIEW_LOCK:
+        if _PREVIEW_ENGINE is None:
+            _PREVIEW_ENGINE = AntiCopyPreviewEngine()
+        return _PREVIEW_ENGINE
+

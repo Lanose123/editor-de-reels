@@ -408,6 +408,85 @@ class TestAntiCopyEngine(unittest.TestCase):
             self.assertEqual(res_swap.returncode, 0, f"Single-pass swap falhou: {res_swap.stderr}")
             self.assertTrue(swap_out.exists() and swap_out.stat().st_size > 1000)
 
+    def test_preview_engine_disabled_passthrough(self) -> None:
+        import numpy as np
+
+        engine = anti_copy.AntiCopyPreviewEngine()
+        frame = np.full((120, 80, 3), 120, dtype=np.uint8)
+        out_off = engine.apply_preview_frame(frame, anti_copy.AntiCopyConfig(enabled=False))
+        out_none = engine.apply_preview_frame(frame, None)
+        self.assertIs(out_off, frame)
+        self.assertIs(out_none, frame)
+
+    def test_preview_engine_conditional_flip_respects_sensitive_text(self) -> None:
+        import numpy as np
+
+        engine = anti_copy.AntiCopyPreviewEngine()
+        # Lado esquerdo claro (220), lado direito escuro (30)
+        frame = np.zeros((160, 120, 3), dtype=np.uint8)
+        frame[:, :60, :] = 220
+        frame[:, 60:, :] = 30
+
+        cfg = anti_copy.AntiCopyConfig(
+            enabled=True,
+            mirror_base=True,
+            hsl_shift=False,
+            crop_zoom=False,
+            temporal_noise=False,
+            light_overlay=False,
+            seed=42,
+        )
+        out_flipped = engine.apply_preview_frame(frame, cfg, has_sensitive_text=False)
+        self.assertGreater(float(out_flipped[:, 60:].mean()), float(out_flipped[:, :60].mean()))
+
+        out_safe = engine.apply_preview_frame(frame, cfg, has_sensitive_text=True)
+        self.assertGreater(float(out_safe[:, :60].mean()), float(out_safe[:, 60:].mean()))
+
+    def test_preview_engine_live_effects_temporal_noise_and_overlay(self) -> None:
+        import numpy as np
+
+        engine = anti_copy.AntiCopyPreviewEngine()
+        # Gradiente colorido realista para exercitar crop, HSL, ruído temporal e overlay
+        yy, xx = np.mgrid[0:180, 0:120]
+        frame = np.stack([(xx * 2) % 255, (yy * 1) % 255, ((xx + yy) % 255)], axis=-1).astype(np.uint8)
+
+        cfg = anti_copy.AntiCopyConfig(
+            enabled=True,
+            mirror_base=False,
+            hsl_shift=True,
+            crop_zoom=True,
+            temporal_noise=True,
+            light_overlay=True,
+            overlay_text="@preview",
+            overlay_opacity=0.20,
+            seed=77,
+        )
+        f0 = engine.apply_preview_frame(frame, cfg, current_t=0.5, frame_idx=0)
+        f1 = engine.apply_preview_frame(frame, cfg, current_t=0.54, frame_idx=1)
+        self.assertEqual(f0.shape, frame.shape)
+        self.assertFalse(np.array_equal(f0, frame))
+        # Ruído temporal muda entre frames consecutivos
+        self.assertFalse(np.array_equal(f0, f1))
+
+        # Alterar opacidade/texto em tempo real altera o frame imediatamente
+        cfg_hi = anti_copy.AntiCopyConfig.from_dict(cfg.to_dict())
+        cfg_hi.overlay_opacity = 0.34
+        cfg_hi.overlay_text = "@marca_nova"
+        f_hi = engine.apply_preview_frame(frame, cfg_hi, current_t=0.5, frame_idx=0)
+        self.assertFalse(np.array_equal(f0, f_hi))
+
+        # Cache populado em RAM
+        self.assertGreaterEqual(len(engine._plan_cache), 1)
+        self.assertGreaterEqual(len(engine._overlay_cache), 2)
+        self.assertGreaterEqual(len(engine._noise_cache), 1)
+
+    def test_preview_engine_next_time_skipping_cuts(self) -> None:
+        plan = anti_copy.AntiCopyPlan(duration=5.0, has_audio=True, cuts_removed=[(1.20, 1.45), (3.10, 3.30)])
+        self.assertAlmostEqual(anti_copy.AntiCopyPreviewEngine.next_time_skipping_cuts(plan, 0.50), 0.50)
+        self.assertAlmostEqual(anti_copy.AntiCopyPreviewEngine.next_time_skipping_cuts(plan, 1.25), 1.45)
+        self.assertAlmostEqual(anti_copy.AntiCopyPreviewEngine.next_time_skipping_cuts(plan, 3.10), 3.30)
+        self.assertAlmostEqual(anti_copy.AntiCopyPreviewEngine.next_time_skipping_cuts(plan, 3.30), 3.30)
+
 
 if __name__ == "__main__":
     unittest.main()
