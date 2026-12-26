@@ -159,6 +159,7 @@ def _sample_reference_phrases(k: int = 16) -> str:
 
 _LEET_CLEAN_MAP = {
     "b10": "bio",
+    "b1o": "bio",
     "l1nk": "link",
     "su4": "sua",
     "va1": "vai",
@@ -403,7 +404,7 @@ def optimize_poster_queue(
         "Você é um estrategista de crescimento e conversão para Instagram Reels.\n"
         "Otimize a legenda (caption) e o 1º comentário (first_comment) de cada vídeo abaixo para:\n"
         "1) Aumentar retenção e comentários nos primeiros 125 caracteres da legenda;\n"
-        "2) Reduzir risco de shadowban (evite termos explícitos e 'link na bio' direto; prefira '🔗 l1nk na b1o' ou CTA sutil no 1º comentário);\n"
+        "2) Reduzir risco de shadowban (NUNCA use leetspeak/números no lugar de letras nem termos explícitos; use chamada natural de curiosidade para a bio/privado ou CTA sutil no 1º comentário);\n"
         "3) Manter a voz e o nicho da modelo.\n\n"
         f"PERFIL:\n{prof_ctx}\n\n"
         f"REGRAS OBRIGATÓRIAS:\n{rules_blk}\n\n"
@@ -431,8 +432,8 @@ def optimize_poster_queue(
                 cap = _enforce_user_emoji_rules(cap, profile)
                 com = _enforce_user_emoji_rules(com, profile)
             else:
-                cap = ig_skills.humanize_text(cap)
-                com = ig_skills.humanize_text(com)
+                cap = _sanitize_clean_hook(ig_skills.humanize_text(cap))
+                com = _sanitize_clean_hook(ig_skills.humanize_text(com))
             out_items.append({"idx": entry.get("idx"), "caption": cap, "first_comment": com})
         return {"items": out_items, "dicas": [ig_skills.humanize_text(str(d)) for d in (parsed.get("dicas") or [])]}
     except Exception:

@@ -1,14 +1,31 @@
+# Python / testes / temporários
 __pycache__/
-*.pyc
+*.py[cod]
+*.tmp
+.pytest_cache/
+.venv/
+
+# Binários e arquivos compactados
 *.exe
+*.rar
+*.zip
+
+# Vídeos/mídias de trabalho fora das pastas preservadas
 *.mp4
 *.mov
-*.rar
-.venv/
+*.avi
+exemplo-do-pc/
+
+# Artefatos de build e previews locais
 build/dist/
 build/work/
 edicoes/previews/
-# vídeos de teste que o usuário quer no repo
+
+# Pastas de vídeos de referência mantidas intencionalmente no repositório
 !reels-a-serem-editados/
 !reels-a-serem-editados/*.mp4
 !reels-a-serem-editados/*.mov
+!reels-a-serem-usados/
+!reels-a-serem-usados/**
+!reels-a-serem-usados/**/*.mp4
+!reels-a-serem-usados/**/*.mov

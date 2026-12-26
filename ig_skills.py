@@ -81,6 +81,10 @@ _HIGH_RISK_WORDS = (
     "whatsapp", "telegram", "pix", "compre agora", "https://", "http://", "www.",
 )
 _EXPLICIT_CTA_RE = re.compile(r"\blink\s+na\s+bio\b", re.I)
+_LEETSPEAK_RISK_RE = re.compile(
+    r"(?<!\w)(?:l1nk|b10|b1o|p4l_|p_4l|g0z0l|trnz|cmsinh@|b0c@|tam@nh|su4|gzd|gstz|va1)(?!\w)",
+    re.I,
+)
 
 
 def score_risk(
@@ -103,11 +107,26 @@ def score_risk(
     flagged = [w for w in _HIGH_RISK_WORDS if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", low)]
     if flagged:
         risk += min(70, 35 * len(flagged))
-        reasons.append(f"Termos de alto risco/shadowban: {', '.join(flagged[:4])} (disfarce ou substitua por emoji).")
+        reasons.append(
+            f"Termos de alto risco/shadowban: {', '.join(flagged[:4])} "
+            "(remova ou troque por curiosidade limpa, sem leetspeak)."
+        )
+
+    leet_hits = sorted({m.group(0) for m in _LEETSPEAK_RISK_RE.finditer(low)})
+    if leet_hits:
+        risk += min(45, 25 * len(leet_hits))
+        reasons.append(
+            f"Leetspeak detectado ({', '.join(leet_hits[:4])}) dispara filtro anti-spam — "
+            "reescreva em português natural."
+        )
 
     if _EXPLICIT_CTA_RE.search(low):
         risk += 20
-        reasons.append("'link na bio' explícito reduz alcance — prefira '🔗 l1nk na b1o' ou deixe só na legenda.")
+        reasons.append(
+            "CTA explícito ('link na bio') na tela reduz alcance — "
+            "use chamada natural de curiosidade (ex.: 'a resposta tá na bio 👇' ou 'te conto no privado 👀') "
+            "ou deixe no 1º comentário."
+        )
 
     letters = [c for c in s if c.isalpha()]
     if len(letters) >= 12 and sum(1 for c in letters if c.isupper()) / len(letters) > 0.65:
