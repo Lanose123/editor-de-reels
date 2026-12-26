@@ -272,32 +272,17 @@ class SceneSplitterPage(QWidget):
             self.out_dir_edit.setText(str(RAIZ / "edicoes" / "cenas_separadas"))
 
     def _log(self, msg: str) -> None:
-        self.log_view.appendPlainText(msg)
+        ui_common.append_timestamped_log(self.log_view, msg)
 
     def _run_async(self, fn, on_done, on_error=None, on_progress=None) -> None:
-        w = ui_common.Worker(fn)
-        self._active_workers.append(w)
-
-        def _cleanup() -> None:
-            if w in self._active_workers:
-                self._active_workers.remove(w)
-
-        def _ok(res) -> None:
-            _cleanup()
-            on_done(res)
-
-        def _fail(err: str) -> None:
-            _cleanup()
-            if on_error:
-                on_error(err)
-            else:
-                self._log(f"Erro: {err}")
-
-        w.signals.done.connect(_ok)
-        w.signals.failed.connect(_fail)
-        if on_progress:
-            w.signals.progress.connect(on_progress)
-        self.pool.start(w)
+        ui_common.run_async_worker(
+            self.pool,
+            self._active_workers,
+            fn,
+            on_done=on_done,
+            on_error=on_error or (lambda err: self._log(f"Erro: {err}")),
+            on_progress=on_progress,
+        )
 
     def _add_videos(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(

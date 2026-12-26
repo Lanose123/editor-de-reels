@@ -1,16 +1,15 @@
-"""Editor de Reels em massa — lógica de processamento (vídeo, imagem e metadados)."""
+"""Pipeline CV/PIL (OpenCV, NumPy e Pillow) carregado sob demanda por `core`."""
 from __future__ import annotations
 
 import base64
 import json
 import os
-import re
 import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -19,94 +18,39 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import app_logging
+from core.clean import (
+    _blank_compressor_name,
+    clean_image,
+    clean_name,
+    clean_video,
+    exiftool_clean,
+    output_name,
+    pair_photos,
+    probe_codec,
+    read_metadata,
+)
+from core.encode import (
+    EXIFTOOL,
+    FFMPEG,
+    FFPROBE,
+    IMAGE_EXT,
+    NO_WINDOW,
+    RES_DIR,
+    VIDEO_EXT,
+    Cancelled,
+    _encoder_opts,
+    _find_exiftool,
+    _find_tool,
+    encode_args,
+    is_hw_encoder,
+    sanitize_fps,
+    sw_encode_args,
+    sw_video_encoder,
+    video_encoder,
+)
+from core.video import Job, TextSettings, VideoInfo, Watermark, probe
 
 logger = app_logging.get_logger(__name__)
-
-RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-
-VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-
-_ENCODER_CACHE: list[str] | None = None
-_HW_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_amf")
-
-
-def _find_tool(name: str) -> str:
-    exe = f"{name}.exe" if os.name == "nt" and not name.endswith(".exe") else name
-    for base in (RES_DIR, RES_DIR / "tools", RES_DIR / name):
-        cand = base / exe
-        if cand.exists():
-            return str(cand)
-    return shutil.which(name) or name
-
-
-FFMPEG = _find_tool("ffmpeg")
-FFPROBE = _find_tool("ffprobe")
-
-
-def _find_exiftool() -> str | None:
-    names = ("exiftool.exe", "exiftool") if os.name == "nt" else ("exiftool",)
-    for base in (RES_DIR, RES_DIR / "tools", RES_DIR / "exiftool"):
-        for n in names:
-            cand = base / n
-            if cand.exists():
-                return str(cand)
-    return shutil.which("exiftool") or shutil.which("ExifTool")
-
-
-EXIFTOOL = _find_exiftool()
-
-
-class Cancelled(Exception):
-    """Sinaliza cancelamento solicitado pelo usuário."""
-
-
-@dataclass
-class VideoInfo:
-    width: int
-    height: int
-    fps: float
-    duration: float
-    has_audio: bool
-
-
-def probe(path: str | Path) -> VideoInfo:
-    """Lê dimensões, FPS, duração e presença de áudio via ffprobe."""
-    cmd = [
-        FFPROBE,
-        "-v", "error",
-        "-show_entries", "stream=codec_type,width,height,avg_frame_rate,r_frame_rate:format=duration",
-        "-of", "json",
-        str(path),
-    ]
-    res = subprocess.run(
-        cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore",
-        creationflags=NO_WINDOW,
-    )
-    data = json.loads(res.stdout or "{}")
-    streams = data.get("streams", [])
-    vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
-    if vstream is None:
-        raise ValueError("Arquivo sem vídeo")
-
-    def rate(val: str | None) -> float:
-        if not val or val == "0/0":
-            return 0.0
-        try:
-            num, den = val.split("/")
-            return float(num) / float(den) if float(den) else 0.0
-        except Exception as exc:
-            logger.debug("Taxa de quadros inválida %r em ffprobe: %s", val, exc)
-            return 0.0
-
-    fps = rate(vstream.get("avg_frame_rate")) or rate(vstream.get("r_frame_rate")) or 30.0
-    width = int(vstream.get("width", 1080))
-    height = int(vstream.get("height", 1920))
-    duration = float(data.get("format", {}).get("duration") or 0.0)
-    has_audio = any(s.get("codec_type") == "audio" for s in streams)
-    return VideoInfo(width=width, height=height, fps=round(fps, 3), duration=duration, has_audio=has_audio)
-
 
 def read_frame(path: str | Path, t: float) -> np.ndarray | None:
     """Lê um quadro (BGR) no tempo t (segundos) para pré-visualização."""
@@ -230,27 +174,6 @@ def fit_photo(
     y0 = max(0, min(nh - h, int(round((nh - h) * min(1.0, max(0.0, pos_y))))))
     return resized[y0 : y0 + h, x0 : x0 + w].copy()
 
-
-@dataclass
-class TextSettings:
-    mode: str = "copy"  # 'copy', 'write', 'none'
-    key_color: tuple[int, int, int] = (255, 255, 255)
-    tolerance: int = 60
-    outline: str = "auto"  # 'auto', 'on', 'off'
-    boxed: bool = False
-    boxes: list[tuple[int, int, int, int]] = field(default_factory=list)
-    text: str = ""
-    font_size: int = 54
-    pos_y: float = 0.25
-    color: tuple[int, int, int] = (255, 255, 255)
-    style: str = "outline"  # 'outline', 'shadow', 'box'
-    # Modo 'copy' com reescrita: a frase lida do Reels (OCR), editável pelo usuário, é
-    # escrita de novo na foto nova no mesmo lugar/tamanho/estilo do original.
-    rewrite: bool = True
-    font_scale: float = 1.0  # escala da fonte na reescrita (ex.: 0.8 = 80% do tamanho original)
-    phrase: str = ""  # texto que vai pro vídeo (editado pelo usuário); blocos separados por linha vazia
-    ocr_text: str = ""  # o que o OCR leu, para saber se o usuário mexeu
-    layouts: list[dict] = field(default_factory=list)  # posição/tamanho/estilo de cada bloco
 
 
 def auto_text_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
@@ -1812,31 +1735,6 @@ class ComposeCache:
         return out
 
 
-@dataclass
-class Job:
-    reel: str
-    photo: str = ""
-    cut: float = 2.0
-    fit: str = "cover"
-    pos_y: float = 0.5
-    kenburns: bool = False
-    text: TextSettings = field(default_factory=TextSettings)
-    info: VideoInfo | None = None
-
-    def to_dict(self) -> dict:
-        d = asdict(self)
-        d.pop("info", None)
-        return d
-
-
-@dataclass
-class Watermark:
-    enabled: bool = False
-    text: str = ""
-    opacity: int = 45
-    size: int = 28
-    pos_y: float = 0.85
-
 
 def render_watermark(w: int, h: int, wm: Watermark) -> np.ndarray | None:
     """Renderiza camada BGRA com marca d'água semitransparente."""
@@ -1926,238 +1824,6 @@ def preview(
         )
     return orig, res
 
-
-def video_encoder() -> list[str]:
-    """Escolhe o codificador de vídeo mais rápido disponível nesta máquina (incluindo fallback p/ Fedora ffmpeg-free)."""
-    global _ENCODER_CACHE
-    if _ENCODER_CACHE is not None:
-        return list(_ENCODER_CACHE)
-
-    sw_fallbacks = ("libx264", "libopenh264", "mpeg4")
-    candidates = sw_fallbacks if os.environ.get("EDITOR_REELS_CPU") == "1" else (*_HW_ENCODERS, *sw_fallbacks)
-
-    for enc in candidates:
-        opts = _encoder_opts(enc)
-        cmd = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.3", *opts, "-f", "null", "-"]
-        try:
-            r = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW, timeout=8)
-            if r.returncode == 0:
-                _ENCODER_CACHE = opts
-                return list(opts)
-        except Exception as exc:
-            logger.debug("Teste de encoder FFmpeg %s falhou: %s", enc, exc)
-    _ENCODER_CACHE = _encoder_opts("libx264")
-    return list(_ENCODER_CACHE)
-
-
-def _encoder_opts(enc: str, crf: int = 19) -> list[str]:
-    if enc == "h264_nvenc":
-        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(crf), "-b:v", "0", "-profile:v", "high", "-pix_fmt", "yuv420p"]
-    if enc == "h264_qsv":
-        return ["-c:v", "h264_qsv", "-preset", "faster", "-global_quality", str(crf), "-pix_fmt", "nv12"]
-    if enc == "h264_amf":
-        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", str(crf), "-qp_p", str(crf), "-pix_fmt", "yuv420p"]
-    if enc == "libopenh264":
-        return ["-c:v", "libopenh264", "-b:v", "6M", "-pix_fmt", "yuv420p"]
-    if enc == "mpeg4":
-        return ["-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p"]
-    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
-
-
-_SW_ENCODER_CACHE: list[str] | None = None
-_STD_FPS_VALUES = (23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0)
-
-
-def sanitize_fps(fps: float | None, default: float = 30.0) -> float:
-    """Normaliza FPS para um valor CFR limpo e suportado por encoders HW (ex.: h264_qsv)."""
-    try:
-        val = float(fps or default)
-    except Exception:
-        val = default
-    if not (val > 0.0) or val != val:
-        return default
-    val = max(15.0, min(60.0, val))
-    nearest = min(_STD_FPS_VALUES, key=lambda std: abs(val - std))
-    if abs(val - nearest) <= 0.15:
-        return nearest
-    return round(val, 2)
-
-
-def sw_video_encoder() -> list[str]:
-    """Escolhe o melhor codificador por software (CPU) disponível para fallback seguro."""
-    global _SW_ENCODER_CACHE
-    if _SW_ENCODER_CACHE is not None:
-        return list(_SW_ENCODER_CACHE)
-    for enc in ("libx264", "libopenh264", "mpeg4"):
-        opts = _encoder_opts(enc)
-        cmd = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.3", *opts, "-f", "null", "-"]
-        try:
-            r = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW, timeout=8)
-            if r.returncode == 0:
-                _SW_ENCODER_CACHE = opts
-                return list(opts)
-        except Exception as exc:
-            logger.debug("Teste de encoder SW FFmpeg %s falhou: %s", enc, exc)
-    _SW_ENCODER_CACHE = _encoder_opts("libx264")
-    return list(_SW_ENCODER_CACHE)
-
-
-def is_hw_encoder(args: list[str]) -> bool:
-    return any(enc in args for enc in _HW_ENCODERS)
-
-
-def encode_args(clean: bool = True) -> list[str]:
-    args = [*video_encoder(), "-movflags", "+faststart"]
-    if clean:
-        args += ["-map_metadata", "-1", "-map_chapters", "-1"]
-    return args
-
-
-def sw_encode_args(clean: bool = True) -> list[str]:
-    args = [*sw_video_encoder(), "-movflags", "+faststart"]
-    if clean:
-        args += ["-map_metadata", "-1", "-map_chapters", "-1"]
-    return args
-
-
-def _blank_compressor_name(path: str | Path) -> None:
-    """Zera o nome do codificador (ex.: 'Lavc libx264') no cabeçalho MP4/MOV."""
-    try:
-        with open(path, "r+b") as f:
-            data = f.read()
-            for marker in (b"Lavc", b"Lavf", b"x264"):
-                idx = 0
-                while True:
-                    pos = data.find(marker, idx)
-                    if pos == -1:
-                        break
-                    end = pos
-                    while end < len(data) and 32 <= data[end] < 127 and (end - pos) < 48:
-                        end += 1
-                    f.seek(pos)
-                    f.write(b" " * (end - pos))
-                    idx = end
-    except OSError as exc:
-        logger.warning("Falha ao zerar assinatura de software no header MP4 %s: %s", path, exc)
-
-
-def exiftool_clean(path: str | Path) -> None:
-    """Segunda passada de limpeza com ExifTool para remover tags remanescentes."""
-    _blank_compressor_name(path)
-    if not EXIFTOOL:
-        return
-    subprocess.run(
-        [EXIFTOOL, "-all=", "-overwrite_original", "-q", str(path)],
-        capture_output=True,
-        creationflags=NO_WINDOW,
-    )
-
-
-def read_metadata(path: str | Path) -> dict[str, str]:
-    """Lê tags visíveis pelo ExifTool (útil para inspeção antes/depois)."""
-    if not EXIFTOOL:
-        return {}
-    res = subprocess.run(
-        [EXIFTOOL, "-j", "-G1", "-a", str(path)],
-        capture_output=True, text=True, encoding="utf-8", errors="ignore",
-        creationflags=NO_WINDOW,
-    )
-    try:
-        arr = json.loads(res.stdout or "[]")
-        if not arr:
-            return {}
-        return {k: str(v) for k, v in arr[0].items() if not k.startswith("SourceFile")}
-    except Exception as exc:
-        logger.warning("Falha ao ler metadados via exiftool em %s: %s", path, exc)
-        return {}
-
-
-def probe_codec(path: str | Path) -> str:
-    res = subprocess.run(
-        [FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
-        capture_output=True, text=True, encoding="utf-8", errors="ignore",
-        creationflags=NO_WINDOW,
-    )
-    return (res.stdout or "").strip().lower()
-
-
-def clean_video(src: str | Path, dst: str | Path) -> None:
-    """Limpeza completa de vídeo sem recodificar (cópia de fluxos + remoção de metadados)."""
-    dst_p = Path(dst)
-    dst_p.parent.mkdir(parents=True, exist_ok=True)
-    codec = probe_codec(src)
-    base_cmd = [
-        FFMPEG, "-y", "-v", "error", "-i", str(src),
-        "-map", "0:v:0", "-map", "0:a?",
-        "-c", "copy",
-        "-map_metadata", "-1", "-map_chapters", "-1",
-        "-fflags", "+bitexact",
-        "-metadata:s:v", "handler_name=",
-        "-metadata:s:a", "handler_name=",
-        "-movflags", "+faststart",
-    ]
-    cmd = [*base_cmd, "-bsf:v", "filter_units=remove_types=6", str(dst_p)] if codec == "h264" else [*base_cmd, str(dst_p)]
-    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-    if res.returncode != 0 and codec == "h264":
-        res = subprocess.run([*base_cmd, str(dst_p)], capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-    if res.returncode != 0:
-        raise RuntimeError(res.stderr or "ffmpeg falhou")
-    exiftool_clean(dst_p)
-
-
-def clean_image(src: str | Path, dst: str | Path) -> None:
-    """Regrava pixels da imagem sem EXIF/GPS/software e limpa via ExifTool."""
-    dst_p = Path(dst)
-    dst_p.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(src) as im:
-        im = ImageOps.exif_transpose(im)
-        fmt = "PNG" if dst_p.suffix.lower() == ".png" else "JPEG"
-        if fmt == "JPEG" and "A" in im.getbands():
-            im = im.convert("RGB")
-        clean_im = Image.frombytes(im.mode, im.size, im.tobytes())
-        clean_im.save(dst_p, format=fmt, quality=95)
-    exiftool_clean(dst_p)
-
-
-def clean_name(out_dir: str | Path, src: str | Path) -> Path:
-    src_p = Path(src)
-    ext = ".mp4" if src_p.suffix.lower() in VIDEO_EXT else (".png" if src_p.suffix.lower() == ".png" else ".jpg")
-    cand = Path(out_dir) / f"{src_p.stem}_limpo{ext}"
-    n = 2
-    while cand.exists():
-        cand = Path(out_dir) / f"{src_p.stem}_limpo_{n}{ext}"
-        n += 1
-    return cand
-
-
-def pair_photos(reels: list, photos: list[str], mode: str = "ordem") -> list[tuple[object, str]]:
-    """Distribui fotos entre os Reels: 'ordem', 'aleatoria' ou 'todas'."""
-    if not reels or not photos:
-        return []
-    if mode == "todas":
-        return [(r, p) for r in reels for p in photos]
-    if mode == "aleatoria":
-        pool = list(photos)
-        out = []
-        for r in reels:
-            if not pool:
-                pool = list(photos)
-            choice = random.choice(pool)
-            pool.remove(choice)
-            out.append((r, choice))
-        return out
-    return [(r, photos[i % len(photos)]) for i, r in enumerate(reels)]
-
-
-def output_name(out_dir: str | Path, reel_path: str | Path, photo_path: str | Path) -> Path:
-    r_stem = Path(reel_path).stem
-    p_stem = Path(photo_path).stem
-    cand = Path(out_dir) / f"{r_stem}__{p_stem}.mp4"
-    n = 2
-    while cand.exists():
-        cand = Path(out_dir) / f"{r_stem}__{p_stem}_{n}.mp4"
-        n += 1
-    return cand
 
 
 def render(

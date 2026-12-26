@@ -255,3 +255,31 @@
 | `tests/test_cut_detection.py` | 46 | `2` (`test_detect_cut_finds_transition`) | 0 |
 | `tests/test_emojis.py` | 24 | `3` (`test_emoji_match_roundtrip`) | 0 |
 | `tests/test_ocr.py` | 16 | `1` (`-`) | 0 |
+
+---
+
+## 6. Status de Conclusão das Fases (0 a 5)
+
+| Fase | Status | Commits / Entregas Principais | Validação |
+| :--- | :--- | :--- | :--- |
+| **Fase 0** — Baseline, Higiene e P0-01 | ✅ Concluída | `ad20308`: remoção de leetspeak em `ig_skills.py`, limpeza de `.gitignore` / rastreamento, baseline AST registrado. | `tests/test_ig_skills.py` |
+| **Fase 1** — Motor Anti-Cópia & KPI Gate | ✅ Concluída | `2bd978d`: gate pHash (≥14/64) + correlação espectral (<0.85) com até 3 tentativas, `afade`, pitch+`atempo`, crop 5–10%, ruído temporal, flip global condicional, encode em passe único e fumaça `ffmpeg` real. | `tests/test_anti_copy.py` (incl. `ffmpeg` real) |
+| **Fase 2.1** — Logging Estruturado | ✅ Concluída | `611e85d`: `app_logging.py` (arquivo rotativo + ring buffer + `LogViewerDialog`), 0 `except` silenciosos em `flow_browser.py`, `core/**` e `ig_poster_browser.py`. | `tests/test_logging_phase21.py` |
+| **Fase 2.2 / 2.3** — IPC, Shutdown & Catálogo de Modelos | ✅ Concluída | `28c1753`: `ipc_bus.py` (eventos canônicos, referências relativas, shutdown ordenado), schema `.reelsproj` (`info.batch`), `model_catalog.py` (catálogo unificado + fallback + pré-flight) e preview em tempo real (`f0d47f3`). | `tests/test_ipc_and_catalog.py` |
+| **Fase 2.4** — Gaps Flow, Lote e Postador Playwright | ✅ Concluída | `624ada5`: `identity_prompt` em `profile_dialog.py`, `flow_ui.py` alinhado ao backend (`sheet_photo`, `include_3x4`, `prefer_2k`, atalhos de kit/falhas), botão **Cancelar** e controles `photo_editor` completos no Lote, aposentadoria total de `_post_via_qtwebengine` / `QtWebEngine` em `poster_ui.py` convergido para `PlaywrightInstagramDriver` multi-contas. | `tests/test_phase24_and_phase3.py`, `tests/test_poster.py`, `tests/test_video_and_flow.py` |
+| **Fase 3** — Consistência UI/UX & `AudioCatalog` | ✅ Concluída | `624ada5` + delegação completa em `ui_common.py` (`set_status_badge`, `append_timestamped_log`, `run_async_worker`), seletor global de perfil na barra lateral (`app.py`), controle granular + edição inline na fila do Lote, `audio_catalog.py` (índice com hash/duração/origem, rotação com cooldown anti-repetição e normalização `loudnorm` + `afade`). | `tests/test_phase24_and_phase3.py` (incl. `ffmpeg` real) |
+| **Fase 4** — Camada de Texto (`core/text_layer.py`) | ✅ Concluída | `core/coords.py` (transformação em 4 etapas), `core/text_layer.py` (amostragem adaptativa, OCR abstrato + PaddleOCR opcional, tracking `TextTrack` IoU≥0.4 / >40px split / teto 6, `delogo` +2px / fallback `boxblur=8` / guardrail `>35%` `text_heavy`, reescrita JSON estrito via catálogo LLM + fallback determinístico), `core/text_render.py` (emojis coloridos Qt6/COLRv1/RGBA, fit 90% ≤3 linhas ≥28px, contorno 3px ou pílula 0.75, sincronia `overlay`), `assets/sinonimos_pt.json` e `assets/emojis.json`. | `tests/test_text_layer_and_phase5.py` (incl. `ffmpeg` real) |
+| **Fase 5** — Modularização `core/` & CI Leve | ✅ Concluída | Pacote `core/` (`core/encode/`, `core/clean/`, `core/video/`, `core/text/`, `core/_cv_pipeline.py` preservando `_box_alpha`), `import core` em pure-stdlib sem `cv2`/`numpy`/`PIL`, `scripts/ci_check.py` (`py_compile`, auditoria AST de slots Qt, 9 suítes headless) e `.github/workflows/ci.yml`. | `python3 scripts/ci_check.py` (56/56 arquivos compilados, 0 erros de slots Qt, 56/56 testes passando) |
+
+### 6.1. Comparativo de Métricas AST (Baseline Fase 0 vs. Pós-Fase 5)
+
+| Métrica / Módulo | Baseline (Fase 0) | Pós-Fase 5 |
+| :--- | ---: | ---: |
+| Arquivos Python verificados | 38 | **56** |
+| `except` silenciosos (repositório inteiro) | 97 | **57** |
+| `flow_browser.py` (`except` silenciosos) | 34 | **0** |
+| `core.py` → pacote `core/**` (`except` silenciosos) | 13 | **0** |
+| `ig_poster_browser.py` (`except` silenciosos) | 8 | **0** |
+| `poster_ui.py` (linhas, após remover `_post_via_qtwebengine`) | 1525 | **1106** |
+| `import core` carrega `cv2`/`numpy`/`PIL` | Sim (bloqueava testes sem stubs) | **Não (0 módulos pesados no import)** |
+

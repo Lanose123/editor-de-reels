@@ -183,8 +183,23 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
             v1.write_bytes(b"fake_mp4")
             v2.write_bytes(b"fake_mp4")
 
+            import core
+
             fake_proc = mock.Mock(returncode=0, stderr="")
-            with mock.patch("subprocess.run", return_value=fake_proc) as m_run:
+            fake_info = core.VideoInfo(width=1080, height=1920, fps=30.0, duration=8.0, has_audio=True)
+            with (
+                mock.patch("subprocess.run", return_value=fake_proc) as m_run,
+                mock.patch.dict(
+                    core.__dict__,
+                    {
+                        "probe": lambda path: fake_info,
+                        "detect_cut": lambda path, info=None: 3.2,
+                        "exiftool_clean": lambda path: None,
+                        "encode_args": lambda clean=True: ["-c:v", "libx264", "-movflags", "+faststart"],
+                        "render_text_layer": lambda w, h, ts: None,
+                    },
+                ),
+            ):
                 items = [video_tools.SceneSplitItem(video_path=str(v1))]
                 res = video_tools.split_scenes_batch(items, base / "out_split", export_first=True)
                 self.assertEqual(res["ok"], 1)

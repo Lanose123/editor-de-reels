@@ -331,30 +331,16 @@ class SwapVideoPage(QWidget):
             self.out_dir_edit.setText(str(RAIZ / "edicoes" / "trocar_video"))
 
     def _log(self, msg: str) -> None:
-        self.log_view.appendPlainText(msg)
+        ui_common.append_timestamped_log(self.log_view, msg)
 
     def _run_async(self, fn, on_done, on_error=None) -> None:
-        w = ui_common.Worker(fn)
-        self._active_workers.append(w)
-
-        def _cleanup() -> None:
-            if w in self._active_workers:
-                self._active_workers.remove(w)
-
-        def _ok(res) -> None:
-            _cleanup()
-            on_done(res)
-
-        def _fail(err: str) -> None:
-            _cleanup()
-            if on_error:
-                on_error(err)
-            else:
-                self._log(f"Erro: {err}")
-
-        w.signals.done.connect(_ok)
-        w.signals.failed.connect(_fail)
-        self.pool.start(w)
+        ui_common.run_async_worker(
+            self.pool,
+            self._active_workers,
+            fn,
+            on_done=on_done,
+            on_error=on_error or (lambda err: self._log(f"Erro: {err}")),
+        )
 
     def _refresh_sources(self) -> None:
         self.ref_list.clear()

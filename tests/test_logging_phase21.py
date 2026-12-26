@@ -56,9 +56,16 @@ class TestStructuredLoggingPhase21(unittest.TestCase):
             app_logging.setup_logging(REPO / "logs", force_reconfigure=True)
 
     def test_zero_silent_excepts_in_phase21_target_modules(self) -> None:
-        for fname in ("flow_browser.py", "core.py", "ig_poster_browser.py"):
-            p = REPO / fname
-            tree = ast.parse(p.read_text(encoding="utf-8"), filename=fname)
+        targets = [REPO / "flow_browser.py", REPO / "ig_poster_browser.py"]
+        core_dir = REPO / "core"
+        if core_dir.is_dir():
+            targets.extend(sorted(core_dir.rglob("*.py")))
+        elif (REPO / "core.py").is_file():
+            targets.append(REPO / "core.py")
+
+        for p in targets:
+            rel = str(p.relative_to(REPO))
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=rel)
             silent_lines = [
                 node.lineno
                 for node in ast.walk(tree)
@@ -67,7 +74,7 @@ class TestStructuredLoggingPhase21(unittest.TestCase):
             self.assertEqual(
                 silent_lines,
                 [],
-                f"{fname} ainda possui except silencioso(s) nas linhas {silent_lines}",
+                f"{rel} ainda possui except silencioso(s) nas linhas {silent_lines}",
             )
 
 

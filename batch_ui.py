@@ -684,27 +684,13 @@ class BatchCreatePage(QWidget):
             return None
 
     def _run_async(self, fn, on_done, on_error=None) -> None:
-        w = ui_common.Worker(fn)
-        self._active_workers.append(w)
-
-        def _cleanup() -> None:
-            if w in self._active_workers:
-                self._active_workers.remove(w)
-
-        def _ok(res) -> None:
-            _cleanup()
-            on_done(res)
-
-        def _fail(err: str) -> None:
-            _cleanup()
-            if on_error:
-                on_error(err)
-            else:
-                QMessageBox.warning(self, "Erro", err)
-
-        w.signals.done.connect(_ok)
-        w.signals.failed.connect(_fail)
-        self.pool.start(w)
+        ui_common.run_async_worker(
+            self.pool,
+            self._active_workers,
+            fn,
+            on_done=on_done,
+            on_error=on_error or (lambda err: QMessageBox.warning(self, "Erro", err)),
+        )
 
     def _refresh_lists(self) -> None:
         self.aud_list.clear()
