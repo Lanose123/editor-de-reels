@@ -23,7 +23,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Protocol
 
+import app_logging
 import flow_queue
+
+logger = app_logging.get_logger(__name__)
 
 FLOW_URL = "https://flow.google.com/"
 
@@ -220,7 +223,8 @@ def has_qt_webengine() -> bool:
     try:
         from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
         return True
-    except Exception:
+    except Exception as exc:
+        logger.debug("QtWebEngine indisponível para Flow: %s", exc)
         return False
 
 
@@ -228,7 +232,8 @@ def has_playwright() -> bool:
     try:
         import playwright.sync_api  # noqa: F401
         return True
-    except Exception:
+    except Exception as exc:
+        logger.debug("Playwright indisponível para Flow: %s", exc)
         return False
 
 
@@ -340,8 +345,8 @@ def generate_with_retries(
                         output_paths=outputs,
                         flow_model=active_model,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Falha ao gravar prompts_kit.txt em %s: %s", out_dir, exc)
             return outputs
 
         except FlowBlockerDetected:
@@ -373,8 +378,8 @@ def generate_with_retries(
             if callable(reload_fn):
                 try:
                     reload_fn()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Falha ao recarregar aba do Google Flow após atividade incomum: %s", exc)
             _sleep_cancelable(
                 wait_s,
                 cancel_cb=cancel_cb,
@@ -407,8 +412,8 @@ def generate_with_retries(
                         attempts=policy_attempts,
                         status="FALHADO NO FLOW",
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Falha ao registrar erro em flow_falhas.json (%s): %s", failures_json_path, exc)
             raise FlowGenerationRefused(fail_msg) from exc
 
         except Exception as exc:
@@ -505,8 +510,8 @@ class PlaywrightFlowDriver:
                 self._pick_flow_page()
                 if self._page is not None and not self._page.is_closed():
                     return
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Página Flow anterior fechada/inválida, reiniciando contexto: %s", exc)
             self._close_impl()
 
         from playwright.sync_api import sync_playwright
@@ -538,13 +543,13 @@ class PlaywrightFlowDriver:
         try:
             if self._ctx is not None:
                 self._ctx.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao fechar contexto Playwright Flow: %s", exc)
         try:
             if self._pw is not None:
                 self._pw.stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao parar runtime Playwright Flow: %s", exc)
         self._page = None
         self._ctx = None
         self._pw = None
@@ -601,7 +606,8 @@ class PlaywrightFlowDriver:
                         loc.click()
                     p.wait_for_timeout(2500)
                     return True
-            except Exception:
+            except Exception as exc:
+                logger.debug("Botão inicial do Flow indisponível (%s): %s", sel, exc)
                 continue
         return False
 
@@ -640,8 +646,8 @@ class PlaywrightFlowDriver:
             body = ""
             try:
                 body = self._page.inner_text("body")[:2500]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Falha ao ler texto da página Flow em check_session: %s", exc)
             msg, kind = detect_flow_blocker(self._page.url, body)
             if kind in ("auth", "captcha"):
                 return False, msg or "Login/verificação manual pendente no Google Flow."
@@ -742,8 +748,8 @@ class PlaywrightFlowDriver:
         body = ""
         try:
             body = self._page.inner_text("body")[:3000]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao ler texto da página Flow em _assert_safe: %s", exc)
         msg, kind = detect_flow_blocker(self._page.url, body)
         if kind in ("auth", "captcha", "credits"):
             raise FlowBlockerDetected(msg or "Bloqueio na conta do Google Flow.")
@@ -775,7 +781,8 @@ class PlaywrightFlowDriver:
                 try:
                     if loc.count() > 0 and loc.is_visible():
                         return loc
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Seletor de prompt indisponível (%s): %s", sel, exc)
                     continue
         return None
 
@@ -797,7 +804,8 @@ class PlaywrightFlowDriver:
                 )
                 for s in (srcs or []):
                     all_srcs.add(s)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Erro ao coletar imagens em frame do Flow: %s", exc)
                 continue
         return all_srcs
 
@@ -834,7 +842,8 @@ class PlaywrightFlowDriver:
                     }"""
                 )
                 total += int(cnt or 0)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Erro ao contar referências anexadas no frame: %s", exc)
                 continue
         return total
 
@@ -865,7 +874,8 @@ class PlaywrightFlowDriver:
                                 btn.click()
                             p.wait_for_timeout(1200)
                             return True
-                    except Exception:
+                    except Exception as exc:
+                        logger.debug("Botão de confirmação de recorte indisponível (%s): %s", sel, exc)
                         continue
         return False
 
@@ -912,8 +922,8 @@ class PlaywrightFlowDriver:
                 )
                 or 0
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao limpar referências antigas de cena via JS: %s", exc)
         return removed
 
     def _upload_ingredients(
@@ -970,14 +980,14 @@ class PlaywrightFlowDriver:
                     if "image" in acc or not acc:
                         chosen = loc
                         break
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Falha ao inspecionar input[type=file] do Flow: %s", exc)
 
             is_multi = False
             try:
                 is_multi = bool(chosen.get_attribute("multiple") is not None)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Falha ao checar atributo multiple do input de upload: %s", exc)
 
             if is_multi and len(to_upload) > 1:
                 try:
@@ -1000,7 +1010,8 @@ class PlaywrightFlowDriver:
                         self._confirm_crop_modal_if_open()
                         p.wait_for_timeout(random.randint(600, 1000))
                         uploaded_count += 1
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning("Falha no upload direto de ingrediente (%s): %s", fpath, exc)
                         break
 
         # 2) Se não havia input[type="file"] (ou falhou), clica no botão '+' / 'add_2' / 'Upload'
@@ -1078,7 +1089,8 @@ class PlaywrightFlowDriver:
                                 self._confirm_crop_modal_if_open()
                                 p.wait_for_timeout(random.randint(600, 1000))
                                 break
-                        except Exception:
+                        except Exception as exc:
+                            logger.debug("Tentativa de file_chooser via seletor %s falhou: %s", sel, exc)
                             continue
                 if uploaded_count >= len(to_upload):
                     break
@@ -1139,7 +1151,8 @@ class PlaywrightFlowDriver:
                         box = btn.bounding_box()
                         if box and box["width"] > 10 and box["height"] > 10:
                             return box
-                    except Exception:
+                    except Exception as exc:
+                        logger.debug("Falha ao obter bounding_box de botão Flow (%s): %s", sel, exc)
                         continue
         return None
 
@@ -1180,7 +1193,8 @@ class PlaywrightFlowDriver:
                     if src not in seen:
                         seen.add(src)
                         out.append((frame, src))
-            except Exception:
+            except Exception as exc:
+                logger.debug("Falha ao listar imagens candidatas no frame Flow: %s", exc)
                 continue
         return out
 
@@ -1274,13 +1288,14 @@ class PlaywrightFlowDriver:
                                     loc.click()
                             dl = dl_2k.value
                             break
-                    except Exception:
+                    except Exception as exc:
+                        logger.debug("Opção de download 2K indisponível (%s): %s", sel_2k, exc)
                         continue
                 if dl is None:
                     try:
                         p.keyboard.press("Escape")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Falha ao pressionar Escape após menu de download 2K: %s", exc)
                     return None
 
             ext = Path(dl.suggested_filename or "").suffix or ".png"
@@ -1290,7 +1305,8 @@ class PlaywrightFlowDriver:
             os.replace(tmp, dst)
             p.wait_for_timeout(random.randint(450, 850))
             return str(dst)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Download 2K via botão do Flow falhou para %s: %s", dst.name, exc)
             return None
 
     def _download_generated_media(
@@ -1355,7 +1371,8 @@ class PlaywrightFlowDriver:
                 tmp.write_bytes(raw_bytes)
                 os.replace(tmp, dst)
                 saved.append(str(dst))
-            except Exception:
+            except Exception as exc:
+                logger.warning("Falha ao baixar imagem gerada via fetch (%s): %s", dst.name, exc)
                 continue
 
         if saved:
@@ -1383,7 +1400,8 @@ class PlaywrightFlowDriver:
                         os.replace(tmp, dst)
                         saved.append(str(dst))
                         return saved
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Fallback screenshot da imagem gerada falhou: %s", exc)
                     continue
 
         return saved
@@ -1417,7 +1435,8 @@ class PlaywrightFlowDriver:
                             loc.click()
                         p.wait_for_timeout(320)
                         return True
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Seletor de configuração do Flow indisponível (%s): %s", sel, exc)
                     continue
         return False
 
@@ -1442,7 +1461,8 @@ class PlaywrightFlowDriver:
                     loc = frame.locator(sel).last
                     if loc.count() > 0 and loc.is_visible():
                         return loc
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Seletor de painel do Flow indisponível (%s): %s", sel, exc)
                     continue
         return None
 
@@ -1455,7 +1475,8 @@ class PlaywrightFlowDriver:
                     loc = scope.locator(sel).last
                     if loc.count() > 0 and loc.is_visible():
                         return True
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Verificação de opção ativa do Flow falhou (%s): %s", sel, exc)
                     continue
         return False
 
@@ -1627,8 +1648,8 @@ class PlaywrightFlowDriver:
         try:
             p.keyboard.press("Escape")
             p.wait_for_timeout(350)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao fechar painel de configurações Flow com Escape: %s", exc)
 
         self._settings_sig = sig
         self._settings_url = p.url or ""
@@ -1655,8 +1676,8 @@ class PlaywrightFlowDriver:
         p = self._page
         try:
             p.bring_to_front()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao trazer aba Flow para primeiro plano: %s", exc)
 
         if status_cb:
             status_cb("Verificando página do Google Flow…")
@@ -1687,7 +1708,8 @@ class PlaywrightFlowDriver:
                             btn.click()
                         p.wait_for_timeout(2500)
                         break
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Botão Novo Projeto indisponível (%s): %s", sel, exc)
                     continue
             prompt_box = self._find_prompt_box()
             if prompt_box is None:
@@ -1744,8 +1766,8 @@ class PlaywrightFlowDriver:
             try:
                 prompt_box.fill(clean_prompt)
                 p.wait_for_timeout(400)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("prompt_box.fill() indisponível, usando fallback keyboard.insert_text: %s", exc)
 
         # 3) Tira snapshot de TODAS as mídias existentes DEPOIS do upload (evita baixar miniatura do anexo!)
         before_srcs = self._snapshot_media_srcs()

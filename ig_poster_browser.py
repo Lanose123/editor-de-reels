@@ -16,7 +16,10 @@ import time
 from pathlib import Path
 from typing import Callable, Protocol
 
+import app_logging
 import poster_queue
+
+logger = app_logging.get_logger(__name__)
 
 IG_URL = "https://www.instagram.com/"
 
@@ -115,7 +118,8 @@ def has_qt_webengine() -> bool:
     try:
         from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
         return True
-    except Exception:
+    except Exception as exc:
+        logger.debug("QtWebEngine indisponível: %s", exc)
         return False
 
 
@@ -123,7 +127,8 @@ def has_playwright() -> bool:
     try:
         import playwright.sync_api  # noqa: F401
         return True
-    except Exception:
+    except Exception as exc:
+        logger.debug("Playwright indisponível: %s", exc)
         return False
 
 
@@ -196,8 +201,8 @@ class PlaywrightInstagramDriver:
             try:
                 if not self._page.is_closed():
                     return
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Estado anterior da aba Playwright inválido, reabrindo: %s", exc)
             self._close_impl()
         from playwright.sync_api import sync_playwright
 
@@ -249,8 +254,8 @@ class PlaywrightInstagramDriver:
         txt = ""
         try:
             txt = self._page.inner_text("body")[:2000]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao ler texto da página em _assert_safe: %s", exc)
         ch = detect_challenge(self._page.url, txt)
         if ch:
             raise ChallengeDetected(ch)
@@ -311,8 +316,8 @@ class PlaywrightInstagramDriver:
                     try:
                         loc.click(timeout=2000)
                         break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Submenu '%s' não clicável no modal Criar: %s", sub, exc)
 
             # 2) Injetar vídeo no input[type="file"]
             file_input = p.locator('input[type="file"]').first
@@ -387,8 +392,8 @@ class PlaywrightInstagramDriver:
                 body = ""
                 try:
                     body = p.inner_text("body").lower()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Falha transitória ao ler confirmação de publicação: %s", exc)
                 if any(ok in body for ok in ("seu reel foi compartilhado", "sua publicação foi compartilhada", "your reel has been shared", "your post has been shared")):
                     break
 
@@ -415,13 +420,13 @@ class PlaywrightInstagramDriver:
         try:
             if self._ctx is not None:
                 self._ctx.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao fechar contexto Playwright IG: %s", exc)
         try:
             if self._pw is not None:
                 self._pw.stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Falha ao parar runtime Playwright IG: %s", exc)
         self._ctx = None
         self._page = None
         self._pw = None

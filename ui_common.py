@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
 
 import core
 
@@ -465,3 +465,114 @@ class SliderRow(QWidget):
     def setValue(self, v: float) -> None:
         self.s.setValue(int(round(v / self.step)))
         self._upd()
+
+
+class _LogBridge(QObject):
+    entry_received = Signal(object)
+
+
+class LogViewerDialog(QDialog):
+    """Painel de logs estruturados em tempo real (arquivo rotativo + ring buffer `app_logging`)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        import logging
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit, QPushButton
+
+        super().__init__(parent)
+        self._logging = logging
+        self._open_url = lambda p: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+        self.setWindowTitle("📋 Logs do Sistema (Editor de Reels)")
+        self.resize(820, 480)
+        self.setStyleSheet(
+            "QDialog { background: #0B0E14; color: #E2E8F0; }"
+            "QPlainTextEdit { background: #12161F; color: #CBD5E1; border: 1px solid #2A2F3D; "
+            "border-radius: 6px; font-family: monospace; font-size: 9pt; }"
+        )
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Nível:"))
+        self.cmb_level = QComboBox()
+        self.cmb_level.addItem("DEBUG (tudo)", logging.DEBUG)
+        self.cmb_level.addItem("INFO+", logging.INFO)
+        self.cmb_level.addItem("WARNING+", logging.WARNING)
+        self.cmb_level.addItem("ERROR+", logging.ERROR)
+        self.cmb_level.setCurrentIndex(1)
+        self.cmb_level.currentIndexChanged.connect(self._reload)
+        bar.addWidget(self.cmb_level)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Filtrar por módulo ou mensagem (ex.: flow_browser, core, anti_copy)…")
+        self.search_edit.textChanged.connect(self._reload)
+        bar.addWidget(self.search_edit, 1)
+
+        btn_open = QPushButton("📂 Abrir arquivo de log")
+        btn_open.clicked.connect(self._open_log_file)
+        bar.addWidget(btn_open)
+
+        btn_clear = QPushButton("Limpar tela")
+        btn_clear.clicked.connect(self._clear_view)
+        bar.addWidget(btn_clear)
+        lay.addLayout(bar)
+
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setMaximumBlockCount(1500)
+        lay.addWidget(self.view, 1)
+
+        import app_logging
+
+        self._app_logging = app_logging
+        self.path_lbl = QLabel(f"Arquivo rotativo: {app_logging.get_log_file_path()}")
+        self.path_lbl.setStyleSheet("color: #8E94A5; font-size: 8.5pt;")
+        lay.addWidget(self.path_lbl)
+
+        self._bridge = _LogBridge(self)
+        self._bridge.entry_received.connect(self._on_entry)
+        self._cb = lambda entry: self._bridge.entry_received.emit(entry)
+        app_logging.subscribe(self._cb)
+        self._reload()
+
+    def _min_level(self) -> int:
+        val = self.cmb_level.currentData()
+        return int(val) if val is not None else self._logging.INFO
+
+    def _matches(self, entry) -> bool:
+        if entry.levelno < self._min_level():
+            return False
+        flt = self.search_edit.text().strip().lower()
+        if flt and (flt not in entry.logger_name.lower() and flt not in entry.message.lower()):
+            return False
+        return True
+
+    def _reload(self) -> None:
+        entries = self._app_logging.get_recent_logs(
+            limit=800,
+            min_level=self._min_level(),
+            module_filter=self.search_edit.text().strip(),
+        )
+        self.view.setPlainText("\n".join(e.formatted for e in entries))
+        sb = self.view.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(sb.maximum())
+
+    def _on_entry(self, entry) -> None:
+        if self._matches(entry):
+            self.view.appendPlainText(entry.formatted)
+
+    def _clear_view(self) -> None:
+        self.view.clear()
+
+    def _open_log_file(self) -> None:
+        p = self._app_logging.get_log_file_path()
+        self._open_url(p if p.exists() else p.parent)
+
+    def closeEvent(self, event) -> None:
+        self._app_logging.unsubscribe(self._cb)
+        super().closeEvent(event)
+

@@ -4,6 +4,7 @@ __pycache__/
 *.tmp
 .pytest_cache/
 .venv/
+logs/
 
 # Binários e arquivos compactados
 *.exe

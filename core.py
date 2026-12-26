@@ -18,6 +18,10 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+import app_logging
+
+logger = app_logging.get_logger(__name__)
+
 RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -92,7 +96,8 @@ def probe(path: str | Path) -> VideoInfo:
         try:
             num, den = val.split("/")
             return float(num) / float(den) if float(den) else 0.0
-        except Exception:
+        except Exception as exc:
+            logger.debug("Taxa de quadros inválida %r em ffprobe: %s", val, exc)
             return 0.0
 
     fps = rate(vstream.get("avg_frame_rate")) or rate(vstream.get("r_frame_rate")) or 30.0
@@ -674,7 +679,8 @@ def _gap_emojis(roi_bgr: np.ndarray, lst: np.ndarray, lh: float, out: np.ndarray
                 gm = np.zeros(crop.shape[:2], np.uint8)
                 bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
                 cv2.grabCut(crop, gm, (1, 1, crop.shape[1] - 2, crop.shape[0] - 2), bgd, fgd, 3, cv2.GC_INIT_WITH_RECT)
-            except cv2.error:
+            except cv2.error as exc:
+                logger.debug("grabCut falhou em candidato de caixa de texto: %s", exc)
                 continue
             fg = ((gm == cv2.GC_FGD) | (gm == cv2.GC_PR_FGD)).astype(np.uint8)
             n, lab, st, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
@@ -1002,8 +1008,8 @@ def _fc_match(pattern: str) -> str | None:
         ).strip()
         if out and Path(out).is_file():
             return out
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("fc-match indisponível ao localizar fonte: %s", exc)
     return None
 
 
@@ -1036,7 +1042,8 @@ def _font_path(candidates: tuple[str, ...], fc_patterns: tuple[str, ...] = ()) -
                 if p.is_file() and p.name.lower() in cand_low:
                     _FONT_CACHE[key] = str(p)
                     return str(p)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Erro ao varrer pasta de fontes %s: %s", d, exc)
             continue
     _FONT_CACHE[key] = None
     return None
@@ -1060,8 +1067,8 @@ def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     if p:
         try:
             return ImageFont.truetype(p, size)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Falha ao carregar fonte TrueType %s (size=%s): %s", p, size, exc)
     try:
         return ImageFont.load_default(size=size)
     except TypeError:
@@ -1080,7 +1087,8 @@ def _emoji_font(size: int) -> ImageFont.FreeTypeFont | None:
     for sz in sizes:
         try:
             return ImageFont.truetype(p, sz)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Falha ao abrir fonte de emoji %s em size=%s: %s", p, sz, exc)
             continue
     return None
 
@@ -1425,7 +1433,8 @@ def _original_emoji(pool: list | None, ch: str) -> Image.Image | None:
                     im = Image.fromarray(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGBA))
                     bb = im.getbbox()
                     return im.crop(bb) if bb else None
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Falha ao renderizar emoji via Qt6 (%r): %s", cluster, exc)
                     return None
     return None
 
@@ -1462,7 +1471,8 @@ def _qt_render_emoji(cluster: str, size: int = 128) -> Image.Image | None:
         if not bb:
             return None
         return im.crop(bb)
-    except Exception:
+    except Exception as exc:
+        logger.debug("Falha ao recortar imagem de emoji renderizado: %s", exc)
         return None
 
 
@@ -1504,7 +1514,8 @@ def _render_sys_emoji(cluster: str, efont) -> Image.Image | None:
                     continue
                 _EMOJI_IMG_CACHE[cluster] = crop
                 return crop
-            except Exception:
+            except Exception as exc:
+                logger.debug("Falha ao renderizar fallback Pillow do emoji %r: %s", cluster, exc)
                 continue
 
     # Se Qt6 desenhou monocromático mas ainda assim válido, usa ele em vez de espaço vazio
@@ -1888,8 +1899,8 @@ def video_encoder() -> list[str]:
             if r.returncode == 0:
                 _ENCODER_CACHE = opts
                 return list(opts)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Teste de encoder FFmpeg %s falhou: %s", name, exc)
     _ENCODER_CACHE = _encoder_opts("libx264")
     return list(_ENCODER_CACHE)
 
@@ -1940,8 +1951,8 @@ def sw_video_encoder() -> list[str]:
             if r.returncode == 0:
                 _SW_ENCODER_CACHE = opts
                 return list(opts)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Teste de encoder SW FFmpeg %s falhou: %s", name, exc)
     _SW_ENCODER_CACHE = _encoder_opts("libx264")
     return list(_SW_ENCODER_CACHE)
 
@@ -1981,8 +1992,8 @@ def _blank_compressor_name(path: str | Path) -> None:
                     f.seek(pos)
                     f.write(b" " * (end - pos))
                     idx = end
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("Falha ao zerar assinatura de software no header MP4 %s: %s", path, exc)
 
 
 def exiftool_clean(path: str | Path) -> None:
@@ -2011,7 +2022,8 @@ def read_metadata(path: str | Path) -> dict[str, str]:
         if not arr:
             return {}
         return {k: str(v) for k, v in arr[0].items() if not k.startswith("SourceFile")}
-    except Exception:
+    except Exception as exc:
+        logger.warning("Falha ao ler metadados via exiftool em %s: %s", path, exc)
         return {}
 
 
@@ -2342,8 +2354,8 @@ def render(
                 elif attempt_tmp.exists():
                     try:
                         attempt_tmp.unlink()
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        logger.debug("Falha ao remover temporário %s: %s", attempt_tmp, exc)
 
                 if metrics is None or metrics.passed:
                     break
@@ -2359,7 +2371,7 @@ def render(
                 if p_tmp.exists():
                     try:
                         p_tmp.unlink()
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        logger.debug("Falha ao limpar temporário %s: %s", p_tmp, exc)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

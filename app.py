@@ -1181,12 +1181,26 @@ class Main(QMainWindow):
         sep.setStyleSheet(f"background: {BORDER};")
         lay.addWidget(sep)
 
+        self.btn_logs = QPushButton("📋 Logs do sistema")
+        self.btn_logs.setToolTip("Abrir painel de logs em tempo real e arquivo rotativo (logs/editor_de_reels.log)")
+        self.btn_logs.clicked.connect(self.open_log_viewer)
+        lay.addWidget(self.btn_logs)
+
         credit = QLabel("Editor de Reels — Reconstrução Limpa")
         credit.setObjectName("muted")
         credit.setStyleSheet("font-size: 8.5pt;")
         credit.setWordWrap(True)
         lay.addWidget(credit)
         return sb
+
+    def open_log_viewer(self) -> None:
+        dlg = getattr(self, "_log_dlg", None)
+        if dlg is None:
+            dlg = ui_common.LogViewerDialog(self)
+            self._log_dlg = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _build_menubar(self) -> None:
         mb = self.menuBar()
@@ -2642,6 +2656,8 @@ class Main(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.cancel_flag = True
+        if getattr(self, "_log_dlg", None) is not None:
+            self._log_dlg.close()
         if hasattr(self, "flow_page"):
             self.flow_page.shutdown()
         save_config(self.cfg)
@@ -2649,6 +2665,10 @@ class Main(QMainWindow):
 
 
 def main() -> int:
+    import app_logging
+
+    log_path = app_logging.setup_logging()
+    app_logging.get_logger("app").info("Iniciando Editor de Reels (log em %s)", log_path)
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
     win = Main()
