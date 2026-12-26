@@ -104,8 +104,14 @@ def build_extract_scene_cmd(
     clean: bool = True,
     ffmpeg_bin: str | None = None,
     encode_args: list[str] | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    fps: float | None = None,
+    anti_copy_plan=None,
+    anti_copy_overlay_png: str | Path | None = None,
+    anti_copy_cfg=None,
 ) -> list[str]:
-    """Monta comando ffmpeg com corte preciso de frame (re-encode limpo)."""
+    """Monta comando ffmpeg com corte preciso de frame (re-encode limpo, ou passe único com Anti-Cópia)."""
     if ffmpeg_bin is None or encode_args is None:
         import core
 
@@ -113,15 +119,60 @@ def build_extract_scene_cmd(
         encode_args = encode_args if encode_args is not None else core.encode_args(clean=clean)
 
     st = max(0.0, float(start))
-    cmd = [ffmpeg_bin, "-y", "-v", "error", "-ss", f"{st:.4f}", "-i", str(video_path)]
+    inputs = ["-ss", f"{st:.4f}", "-i", str(video_path)]
+    dur_args: list[str] = []
     if end is not None and float(end) > st + 0.05:
-        cmd += ["-t", f"{float(end) - st:.4f}"]
-    cmd += ["-map", "0:v:0"]
-    if keep_audio:
-        cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
+        dur_args = ["-t", f"{float(end) - st:.4f}"]
+
+    if anti_copy_plan is None:
+        cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, *dur_args, "-map", "0:v:0"]
+        if keep_audio:
+            cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
+        else:
+            cmd += ["-an"]
+        cmd += [*encode_args, str(out_path)]
+        return cmd
+
+    import anti_copy
+
+    w = int(width or 1080)
+    h = int(height or 1920)
+    fps_val = float(fps or 30.0)
+    ov_idx: int | None = None
+    if anti_copy_overlay_png is not None:
+        inputs += ["-loop", "1", "-i", str(anti_copy_overlay_png)]
+        ov_idx = 1
+
+    use_audio = bool(keep_audio and anti_copy_plan.has_audio)
+    ac_parts, v_out, a_out = anti_copy.append_anti_copy_filters(
+        "[0:v]",
+        "[0:a]" if use_audio else None,
+        anti_copy_plan,
+        width=w,
+        height=h,
+        fps=fps_val,
+        overlay_input_idx=ov_idx,
+        cfg=anti_copy_cfg,
+        prefix="ac",
+    )
+
+    cmd = [
+        ffmpeg_bin, "-y", "-v", "error",
+        *inputs,
+        "-filter_complex", ";".join(ac_parts),
+        "-map", v_out,
+        "-r", f"{fps_val:.3f}",
+    ]
+    if a_out is not None:
+        cmd += ["-map", a_out, "-c:a", "aac", "-b:a", "192k"]
     else:
         cmd += ["-an"]
-    cmd += [*encode_args, str(out_path)]
+    if dur_args:
+        cmd += dur_args
+    cmd += list(encode_args)
+    if clean or (anti_copy_cfg is not None and getattr(anti_copy_cfg, "clean_metadata", True)):
+        cmd = anti_copy.ensure_clean_metadata_flags(cmd)
+    cmd.append(str(out_path))
     return cmd
 
 
@@ -138,6 +189,7 @@ def split_second_scene(
 ) -> tuple[Path, Path | None, float]:
     """Separa e exporta a 2ª cena (e opcionalmente a 1ª cena) de um vídeo de 2 tempos.
 
+    Quando `anti_copy_cfg` está habilitado, aplica os filtros Anti-Cópia em passe único.
     Retorna `(caminho_cena2, caminho_cena1_ou_None, cut_usado)`.
     """
     import core
@@ -160,79 +212,117 @@ def split_second_scene(
             f"Vídeo {src.name} não possui 2ª cena detectável (corte em {cut_val:.2f}s / duração {dur:.2f}s)."
         )
     cut_val = max(0.1, min(cut_val, dur - 0.15))
+    fps_safe = core.sanitize_fps(info.fps) if hasattr(core, "sanitize_fps") else float(info.fps or 30.0)
 
     out_root = Path(out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     out_second = out_root / f"{src.stem}_cena2.mp4"
     out_first: Path | None = (out_root / f"{src.stem}_cena1.mp4") if export_first else None
 
-    enc_args = core.encode_args(clean=clean)
-    cmd2 = build_extract_scene_cmd(
-        src,
-        start=cut_val,
-        end=None,
-        out_path=out_second,
-        keep_audio=keep_audio,
-        clean=clean,
-        ffmpeg_bin=core.FFMPEG,
-        encode_args=enc_args,
-    )
-    res2 = subprocess.run(cmd2, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-    if res2.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
-        cmd2_sw = build_extract_scene_cmd(
-            src,
-            start=cut_val,
-            end=None,
-            out_path=out_second,
-            keep_audio=keep_audio,
-            clean=clean,
-            ffmpeg_bin=core.FFMPEG,
-            encode_args=core.sw_encode_args(clean=clean),
-        )
-        res2 = subprocess.run(cmd2_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-    if res2.returncode != 0:
-        raise RuntimeError(res2.stderr.strip() or f"Erro ao extrair 2ª cena de {src.name}")
-    if clean:
-        core.exiftool_clean(out_second)
-    if anti_copy_cfg is not None and anti_copy_cfg.enabled:
+    use_ac = bool(anti_copy_cfg is not None and getattr(anti_copy_cfg, "enabled", False))
+    clean_eff = bool(clean or (use_ac and getattr(anti_copy_cfg, "clean_metadata", True)))
+    enc_args = core.encode_args(clean=clean_eff)
+
+    def _render_slice(st: float, en: float | None, dst_p: Path, label: str) -> None:
+        if not use_ac:
+            cmd = build_extract_scene_cmd(
+                src,
+                start=st,
+                end=en,
+                out_path=dst_p,
+                keep_audio=keep_audio,
+                clean=clean_eff,
+                ffmpeg_bin=core.FFMPEG,
+                encode_args=enc_args,
+            )
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+                cmd_sw = build_extract_scene_cmd(
+                    src,
+                    start=st,
+                    end=en,
+                    out_path=dst_p,
+                    keep_audio=keep_audio,
+                    clean=clean_eff,
+                    ffmpeg_bin=core.FFMPEG,
+                    encode_args=core.sw_encode_args(clean=clean_eff),
+                )
+                res = subprocess.run(cmd_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.strip() or f"Erro ao extrair {label} de {src.name}")
+            if clean_eff:
+                core.exiftool_clean(dst_p)
+            return
+
         import anti_copy
 
-        anti_copy.apply_anti_copy(out_second, cfg=anti_copy_cfg, cancel_cb=cancel_cb)
+        slice_dur = max(0.2, (float(en) - st) if en is not None else (dur - st))
+        ac_eff = anti_copy.AntiCopyConfig.from_dict(anti_copy_cfg.to_dict())
+        ac_eff.enabled = True
+        ac_eff.seed = anti_copy_cfg.seed
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix="split_ac_"))
+        tmp_out = dst_p.parent / f"{dst_p.stem}.split_ac_tmp{dst_p.suffix or '.mp4'}"
+        try:
+            plan = anti_copy.build_anti_copy_plan(
+                slice_dur,
+                has_audio=bool(keep_audio and info.has_audio),
+                silences=[],
+                cfg=ac_eff,
+                attempt=1,
+            )
+            ac_ov: Path | None = None
+            if ac_eff.light_overlay:
+                ac_ov = anti_copy.build_overlay_png(
+                    tmp_dir / "ac_ov.png",
+                    info.width,
+                    info.height,
+                    text=ac_eff.overlay_text,
+                    opacity=plan.overlay_opacity,
+                    seed=plan.overlay_seed,
+                )
+
+            def _run_slice(cur_enc: list[str]):
+                c_s = build_extract_scene_cmd(
+                    src,
+                    start=st,
+                    end=en,
+                    out_path=tmp_out,
+                    keep_audio=keep_audio,
+                    clean=clean_eff,
+                    ffmpeg_bin=core.FFMPEG,
+                    encode_args=cur_enc,
+                    width=info.width,
+                    height=info.height,
+                    fps=fps_safe,
+                    anti_copy_plan=plan,
+                    anti_copy_overlay_png=ac_ov,
+                    anti_copy_cfg=ac_eff,
+                )
+                return subprocess.run(c_s, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+
+            res = _run_slice(enc_args)
+            if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+                res = _run_slice(core.sw_encode_args(clean=clean_eff))
+            if res.returncode != 0 or not tmp_out.exists():
+                raise RuntimeError(res.stderr.strip() or f"Erro ao extrair {label} com Anti-Cópia de {src.name}")
+            if clean_eff:
+                core.exiftool_clean(tmp_out)
+            os.replace(tmp_out, dst_p)
+        finally:
+            if tmp_out.exists():
+                try:
+                    tmp_out.unlink()
+                except OSError:
+                    pass
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    _render_slice(cut_val, None, out_second, "2ª cena")
 
     if out_first is not None:
         if cancel_cb and cancel_cb():
             raise core.Cancelled()
-        cmd1 = build_extract_scene_cmd(
-            src,
-            start=0.0,
-            end=cut_val,
-            out_path=out_first,
-            keep_audio=keep_audio,
-            clean=clean,
-            ffmpeg_bin=core.FFMPEG,
-            encode_args=enc_args,
-        )
-        res1 = subprocess.run(cmd1, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-        if res1.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
-            cmd1_sw = build_extract_scene_cmd(
-                src,
-                start=0.0,
-                end=cut_val,
-                out_path=out_first,
-                keep_audio=keep_audio,
-                clean=clean,
-                ffmpeg_bin=core.FFMPEG,
-                encode_args=core.sw_encode_args(clean=clean),
-            )
-            res1 = subprocess.run(cmd1_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-        if res1.returncode != 0:
-            raise RuntimeError(res1.stderr.strip() or f"Erro ao extrair 1ª cena de {src.name}")
-        if clean:
-            core.exiftool_clean(out_first)
-        if anti_copy_cfg is not None and anti_copy_cfg.enabled:
-            import anti_copy
-
-            anti_copy.apply_anti_copy(out_first, cfg=anti_copy_cfg, cancel_cb=cancel_cb)
+        _render_slice(0.0, cut_val, out_first, "1ª cena")
 
     return out_second, out_first, cut_val
 
@@ -307,8 +397,11 @@ def build_swap_video_cmd(
     clean: bool = True,
     ffmpeg_bin: str | None = None,
     encode_args: list[str] | None = None,
+    anti_copy_plan=None,
+    anti_copy_overlay_png: str | Path | None = None,
+    anti_copy_cfg=None,
 ) -> list[str]:
-    """Constrói o comando `ffmpeg` completo para o modo Trocar Vídeo (1ª ou 2ª cena)."""
+    """Constrói o comando `ffmpeg` completo para o modo Trocar Vídeo (1ª ou 2ª cena), com suporte a Anti-Cópia em passe único."""
     if ffmpeg_bin is None or encode_args is None:
         import core
 
@@ -336,6 +429,7 @@ def build_swap_video_cmd(
     if needs_loop:
         inputs += ["-stream_loop", "-1"]
     inputs += ["-i", str(model_video)]
+    next_idx = 2
 
     if part == "first":
         if full_ref:
@@ -357,18 +451,60 @@ def build_swap_video_cmd(
 
     if overlay_png is not None:
         inputs += ["-loop", "1", "-i", str(overlay_png)]
-        fc += f";[base][2:v]overlay=0:0:shortest=1:format=auto,fps={fps:.3f},setsar=1,format=yuv420p[v]"
+        fc += f";[base][{next_idx}:v]overlay=0:0:shortest=1:format=auto,fps={fps:.3f},setsar=1,format=yuv420p[v_pre]"
+        next_idx += 1
     else:
-        fc += f";[base]fps={fps:.3f},setsar=1,format=yuv420p[v]"
+        fc += f";[base]fps={fps:.3f},setsar=1,format=yuv420p[v_pre]"
 
-    cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", "[v]", "-r", f"{fps:.3f}"]
-    if keep_ref_audio and ref_has_audio:
-        cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k", "-t", f"{final_dur:.4f}"]
-    elif not keep_ref_audio:
-        cmd += ["-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-t", f"{final_dur:.4f}"]
+    if anti_copy_plan is None:
+        fc = fc.replace("[v_pre]", "[v]")
+        cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", "[v]", "-r", f"{fps:.3f}"]
+        if keep_ref_audio and ref_has_audio:
+            cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k", "-t", f"{final_dur:.4f}"]
+        elif not keep_ref_audio:
+            cmd += ["-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k", "-t", f"{final_dur:.4f}"]
+        else:
+            cmd += ["-an", "-t", f"{final_dur:.4f}"]
+        cmd += [*encode_args, str(out_path)]
+        return cmd
+
+    import anti_copy
+
+    a_pre_label: str | None = None
+    if keep_ref_audio and ref_has_audio and anti_copy_plan.has_audio:
+        fc += f";[0:a:0]atrim=duration={final_dur:.4f},asetpts=PTS-STARTPTS[a_pre]"
+        a_pre_label = "[a_pre]"
+    elif (not keep_ref_audio) and anti_copy_plan.has_audio:
+        fc += f";[1:a:0]atrim=duration={final_dur:.4f},asetpts=PTS-STARTPTS[a_pre]"
+        a_pre_label = "[a_pre]"
+
+    ov_idx: int | None = None
+    if anti_copy_overlay_png is not None:
+        inputs += ["-loop", "1", "-i", str(anti_copy_overlay_png)]
+        ov_idx = next_idx
+
+    ac_parts, v_out, a_out = anti_copy.append_anti_copy_filters(
+        "[v_pre]",
+        a_pre_label,
+        anti_copy_plan,
+        width=width,
+        height=height,
+        fps=fps,
+        overlay_input_idx=ov_idx,
+        cfg=anti_copy_cfg,
+        prefix="ac",
+    )
+    fc += ";" + ";".join(ac_parts)
+
+    cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", v_out, "-r", f"{fps:.3f}"]
+    if a_out is not None:
+        cmd += ["-map", a_out, "-c:a", "aac", "-b:a", "192k"]
     else:
-        cmd += ["-an", "-t", f"{final_dur:.4f}"]
-    cmd += [*encode_args, str(out_path)]
+        cmd += ["-an"]
+    cmd += list(encode_args)
+    if clean or (anti_copy_cfg is not None and getattr(anti_copy_cfg, "clean_metadata", True)):
+        cmd = anti_copy.ensure_clean_metadata_flags(cmd)
+    cmd.append(str(out_path))
     return cmd
 
 
@@ -381,7 +517,7 @@ def render_swap_video(
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> Path:
-    """Renderiza um item do modo Trocar Vídeo (substituindo 1ª ou 2ª cena)."""
+    """Renderiza um item do modo Trocar Vídeo (substituindo 1ª ou 2ª cena), com Anti-Cópia em passe único."""
     import core
 
     ref_p = Path(item.ref_reel)
@@ -416,32 +552,12 @@ def render_swap_video(
         if progress_cb:
             progress_cb(0.25)
 
-        enc_args = core.encode_args(clean=clean)
-        cmd = build_swap_video_cmd(
-            ref_p,
-            mod_p,
-            out_p,
-            width=ref_info.width,
-            height=ref_info.height,
-            fps=fps_safe,
-            ref_duration=ref_info.duration,
-            model_duration=mod_info.duration,
-            cut=cut_val,
-            replace_part=item.replace_part,
-            fit=item.fit,
-            keep_ref_audio=item.keep_ref_audio,
-            ref_has_audio=ref_info.has_audio,
-            duration_mode=item.duration_mode,
-            overlay_png=overlay_png,
-            clean=clean,
-            ffmpeg_bin=core.FFMPEG,
-            encode_args=enc_args,
-        )
-        if cancel_cb and cancel_cb():
-            raise core.Cancelled()
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-        if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
-            cmd_sw = build_swap_video_cmd(
+        use_ac = bool(anti_copy_cfg is not None and getattr(anti_copy_cfg, "enabled", False))
+        clean_eff = bool(clean or (use_ac and getattr(anti_copy_cfg, "clean_metadata", True)))
+        enc_args = core.encode_args(clean=clean_eff)
+
+        if not use_ac:
+            cmd = build_swap_video_cmd(
                 ref_p,
                 mod_p,
                 out_p,
@@ -457,19 +573,156 @@ def render_swap_video(
                 ref_has_audio=ref_info.has_audio,
                 duration_mode=item.duration_mode,
                 overlay_png=overlay_png,
-                clean=clean,
+                clean=clean_eff,
                 ffmpeg_bin=core.FFMPEG,
-                encode_args=core.sw_encode_args(clean=clean),
+                encode_args=enc_args,
             )
-            res = subprocess.run(cmd_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-        if res.returncode != 0:
-            raise RuntimeError(res.stderr.strip() or f"Erro ao renderizar Trocar Vídeo ({ref_p.name})")
-        if clean:
-            core.exiftool_clean(out_p)
-        if anti_copy_cfg is not None and anti_copy_cfg.enabled:
+            if cancel_cb and cancel_cb():
+                raise core.Cancelled()
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+                cmd_sw = build_swap_video_cmd(
+                    ref_p,
+                    mod_p,
+                    out_p,
+                    width=ref_info.width,
+                    height=ref_info.height,
+                    fps=fps_safe,
+                    ref_duration=ref_info.duration,
+                    model_duration=mod_info.duration,
+                    cut=cut_val,
+                    replace_part=item.replace_part,
+                    fit=item.fit,
+                    keep_ref_audio=item.keep_ref_audio,
+                    ref_has_audio=ref_info.has_audio,
+                    duration_mode=item.duration_mode,
+                    overlay_png=overlay_png,
+                    clean=clean_eff,
+                    ffmpeg_bin=core.FFMPEG,
+                    encode_args=core.sw_encode_args(clean=clean_eff),
+                )
+                res = subprocess.run(cmd_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.strip() or f"Erro ao renderizar Trocar Vídeo ({ref_p.name})")
+            if clean_eff:
+                core.exiftool_clean(out_p)
+        else:
             import anti_copy
 
-            anti_copy.apply_anti_copy(out_p, cfg=anti_copy_cfg, cancel_cb=cancel_cb)
+            has_audio_eff = bool(ref_info.has_audio) if item.keep_ref_audio else bool(mod_info.has_audio)
+            audio_src = ref_p if item.keep_ref_audio else mod_p
+            dur_ref = max(0.5, float(ref_info.duration or 5.0))
+            if item.replace_part == "second" and item.duration_mode != "match_ref":
+                est_dur = cut_val + max(0.2, float(mod_info.duration or 1.0))
+            else:
+                est_dur = dur_ref
+
+            ac_eff = anti_copy.AntiCopyConfig.from_dict(anti_copy_cfg.to_dict())
+            ac_eff.enabled = True
+            ac_eff.has_sensitive_text = bool(anti_copy_cfg.has_sensitive_text) or bool((item.caption or "").strip())
+            ac_eff.seed = anti_copy_cfg.seed
+
+            silences: list[tuple[float, float]] = []
+            if ac_eff.micro_cuts_silences and has_audio_eff and est_dur >= 2.2:
+                silences = anti_copy.detect_silences(
+                    audio_src,
+                    duration=est_dur,
+                    ffmpeg_bin=core.FFMPEG,
+                    min_duration=ac_eff.silence_min_duration,
+                )
+
+            max_attempts = max(1, int(ac_eff.max_gate_attempts)) if ac_eff.enable_kpi_gate else 1
+            best_tmp = out_p.parent / f"{out_p.stem}.swap_ac_best{out_p.suffix or '.mp4'}"
+            attempt_tmp = out_p.parent / f"{out_p.stem}.swap_ac_tmp{out_p.suffix or '.mp4'}"
+            best_rank: tuple[int, float, float] | None = None
+            ffprobe_bin = getattr(core, "FFPROBE", "ffprobe")
+
+            try:
+                for attempt in range(1, max_attempts + 1):
+                    if cancel_cb and cancel_cb():
+                        raise core.Cancelled()
+                    plan = anti_copy.build_anti_copy_plan(
+                        est_dur,
+                        has_audio=has_audio_eff,
+                        silences=silences,
+                        cfg=ac_eff,
+                        attempt=attempt,
+                    )
+                    ac_ov: Path | None = None
+                    if ac_eff.light_overlay:
+                        ac_ov = anti_copy.build_overlay_png(
+                            tmp_dir / f"ac_ov_{attempt}.png",
+                            ref_info.width,
+                            ref_info.height,
+                            text=ac_eff.overlay_text,
+                            opacity=plan.overlay_opacity,
+                            seed=plan.overlay_seed,
+                        )
+
+                    def _run_swap(cur_enc: list[str]):
+                        c_sw = build_swap_video_cmd(
+                            ref_p,
+                            mod_p,
+                            attempt_tmp,
+                            width=ref_info.width,
+                            height=ref_info.height,
+                            fps=fps_safe,
+                            ref_duration=ref_info.duration,
+                            model_duration=mod_info.duration,
+                            cut=cut_val,
+                            replace_part=item.replace_part,
+                            fit=item.fit,
+                            keep_ref_audio=item.keep_ref_audio,
+                            ref_has_audio=ref_info.has_audio,
+                            duration_mode=item.duration_mode,
+                            overlay_png=overlay_png,
+                            clean=clean_eff,
+                            ffmpeg_bin=core.FFMPEG,
+                            encode_args=cur_enc,
+                            anti_copy_plan=plan,
+                            anti_copy_overlay_png=ac_ov,
+                            anti_copy_cfg=ac_eff,
+                        )
+                        return subprocess.run(c_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+
+                    res = _run_swap(enc_args)
+                    if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
+                        res = _run_swap(core.sw_encode_args(clean=clean_eff))
+                    if res.returncode != 0 or not attempt_tmp.exists():
+                        raise RuntimeError(res.stderr.strip() or f"Erro ao renderizar Trocar Vídeo com Anti-Cópia ({ref_p.name})")
+
+                    metrics = anti_copy._evaluate_gate_if_possible(
+                        ref_p,
+                        attempt_tmp,
+                        ac_eff,
+                        ffmpeg_bin=core.FFMPEG,
+                        ffprobe_bin=ffprobe_bin,
+                        attempt=attempt,
+                    )
+                    rank = anti_copy._metrics_rank(metrics)
+                    if best_rank is None or rank >= best_rank:
+                        best_rank = rank
+                        os.replace(attempt_tmp, best_tmp)
+                    elif attempt_tmp.exists():
+                        try:
+                            attempt_tmp.unlink()
+                        except OSError:
+                            pass
+
+                    if metrics is None or metrics.passed:
+                        break
+
+                if clean_eff:
+                    core.exiftool_clean(best_tmp)
+                os.replace(best_tmp, out_p)
+            finally:
+                for p_tmp in (attempt_tmp, best_tmp):
+                    if p_tmp.exists():
+                        try:
+                            p_tmp.unlink()
+                        except OSError:
+                            pass
+
         if progress_cb:
             progress_cb(1.0)
         item.cut = cut_val

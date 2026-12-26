@@ -123,18 +123,22 @@ class AntiCopyDialog(QDialog):
         lay.addWidget(self.cb_enabled)
 
         self.cb_hsl = QCheckBox("Alterar HSL aleatoriamente (matiz, saturação, brilho e contraste)")
-        self.cb_mirror = QCheckBox("Espelhar vídeo horizontalmente")
-        self.cb_flips = QCheckBox("Em momentos aleatórios voltar à posição original e espelhar novamente")
-        self.cb_cuts = QCheckBox("Fazer micro-cortes em silêncios aleatórios do vídeo")
-        self.cb_overlay = QCheckBox("Colocar sobreposição de marca leve translúcida na tela")
+        self.cb_mirror = QCheckBox("Espelhar vídeo horizontalmente (pula automático se houver texto na tela)")
+        self.cb_crop_noise = QCheckBox("Crop leve (5–10%) + ruído temporal sutil")
+        self.cb_cuts = QCheckBox("Micro-cortes em silêncios reais (≥0.30s, recuo 0.10s + fade 25ms)")
+        self.cb_pitch = QCheckBox("Variação sutil de pitch no áudio (1.03–1.07x com atempo)")
+        self.cb_overlay = QCheckBox("Sobreposição translúcida regerada por render (piso ≥18%)")
+        self.cb_gate = QCheckBox("Validar KPI Anti-Cópia (pHash ≥14 / áudio <0.85, até 3 tentativas)")
         self.cb_meta = QCheckBox("Limpar metadados (FFmpeg + header MP4 + ExifTool)")
 
         for cb in (
             self.cb_hsl,
             self.cb_mirror,
-            self.cb_flips,
+            self.cb_crop_noise,
             self.cb_cuts,
+            self.cb_pitch,
             self.cb_overlay,
+            self.cb_gate,
             self.cb_meta,
         ):
             lay.addWidget(cb)
@@ -142,16 +146,16 @@ class AntiCopyDialog(QDialog):
         ov_row = QHBoxLayout()
         ov_row.addWidget(QLabel("Texto da marca leve (opcional):"))
         self.overlay_edit = QLineEdit()
-        self.overlay_edit.setPlaceholderText("Ex.: @modelo (vazio = marca geométrica sutil)")
+        self.overlay_edit.setPlaceholderText("Ex.: @modelo (vazio = vinheta/marca geométrica sutil)")
         ov_row.addWidget(self.overlay_edit, 1)
         lay.addLayout(ov_row)
 
         op_row = QHBoxLayout()
         op_row.addWidget(QLabel("Opacidade da marca:"))
         self.op_slider = QSlider(Qt.Orientation.Horizontal)
-        self.op_slider.setRange(5, 25)
-        self.op_slider.setValue(11)
-        self.op_lbl = QLabel("11%")
+        self.op_slider.setRange(18, 34)
+        self.op_slider.setValue(18)
+        self.op_lbl = QLabel("18%")
         self.op_lbl.setFixedWidth(38)
         self.op_slider.valueChanged.connect(lambda v: self.op_lbl.setText(f"{v}%"))
         op_row.addWidget(self.op_slider, 1)
@@ -198,26 +202,42 @@ class AntiCopyDialog(QDialog):
         self.cb_enabled.setChecked(cfg.enabled)
         self.cb_hsl.setChecked(cfg.hsl_shift)
         self.cb_mirror.setChecked(cfg.mirror_base)
-        self.cb_flips.setChecked(cfg.random_unmirror_flips)
+        self.cb_crop_noise.setChecked(cfg.crop_zoom or cfg.temporal_noise)
         self.cb_cuts.setChecked(cfg.micro_cuts_silences)
+        self.cb_pitch.setChecked(cfg.audio_pitch_shift)
         self.cb_overlay.setChecked(cfg.light_overlay)
+        self.cb_gate.setChecked(cfg.enable_kpi_gate)
         self.cb_meta.setChecked(cfg.clean_metadata)
         self.overlay_edit.setText(cfg.overlay_text)
-        pct = max(5, min(25, int(round(cfg.overlay_opacity * 100))))
+        pct = max(18, min(34, int(round(cfg.overlay_opacity * 100))))
         self.op_slider.setValue(pct)
         self.op_lbl.setText(f"{pct}%")
 
     def _collect_cfg(self, force_enabled: bool | None = None) -> anti_copy.AntiCopyConfig:
+        base = get_store().get()
+        crop_noise = self.cb_crop_noise.isChecked()
         return anti_copy.AntiCopyConfig(
             enabled=self.cb_enabled.isChecked() if force_enabled is None else force_enabled,
             hsl_shift=self.cb_hsl.isChecked(),
             mirror_base=self.cb_mirror.isChecked(),
-            random_unmirror_flips=self.cb_flips.isChecked(),
+            flip_mode="conditional_global",
+            random_unmirror_flips=False,
+            has_sensitive_text=base.has_sensitive_text,
             micro_cuts_silences=self.cb_cuts.isChecked(),
+            silence_min_duration=base.silence_min_duration,
+            speech_pad_s=base.speech_pad_s,
+            audio_pitch_shift=self.cb_pitch.isChecked(),
+            audio_fade_ms=base.audio_fade_ms,
+            crop_zoom=crop_noise,
+            temporal_noise=crop_noise,
             light_overlay=self.cb_overlay.isChecked(),
             overlay_text=self.overlay_edit.text().strip(),
             overlay_opacity=round(self.op_slider.value() / 100.0, 2),
             clean_metadata=self.cb_meta.isChecked(),
+            enable_kpi_gate=self.cb_gate.isChecked(),
+            min_phash_distance=base.min_phash_distance,
+            max_audio_corr=base.max_audio_corr,
+            max_gate_attempts=base.max_gate_attempts,
         )
 
     def _save_and_close(self) -> None:
@@ -323,12 +343,12 @@ class AntiCopyControl(QWidget):
         self.btn_toggle.setCheckable(True)
         self.btn_toggle.setMinimumHeight(32 if compact else 34)
         self.btn_toggle.setToolTip(
-            "Modo Anti-Cópia (Uniquify) — aplica automaticamente ao exportar:\n"
-            "• Alteração sutil de HSL\n"
-            "• Espelhamento horizontal + voltas aleatórias à posição original\n"
-            "• Micro-cortes em silêncios aleatórios\n"
-            "• Sobreposição de marca leve na tela\n"
-            "• Limpeza completa de metadados"
+            "Modo Anti-Cópia (Uniquify) — aplicado em passe único ao exportar:\n"
+            "• HSL + crop leve (5–10%) + ruído temporal sutil\n"
+            "• Flip horizontal global condicional (pula se houver texto na tela)\n"
+            "• Pitch sutil (atempo) + micro-cortes em silêncios reais com fade 25ms\n"
+            "• Sobreposição translúcida regerada por render (≥18%)\n"
+            "• Gate de KPI (pHash ≥14 / áudio <0.85) + limpeza completa de metadados"
         )
         self.btn_toggle.toggled.connect(self._on_toggled)
 

@@ -492,6 +492,7 @@ def render_batch_item(
     width: int = 1080,
     height: int = 1920,
     fps: int = 30,
+    anti_copy_cfg=None,
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> Path:
@@ -512,50 +513,174 @@ def render_batch_item(
         if not cv2.imwrite(str(still_png), frame):
             raise RuntimeError("Falha ao gravar frame temporário para exportação.")
 
-        raw_mp4 = tmp_dir / "raw.mp4"
-        def _build_cmd(enc_opts: list[str]) -> list[str]:
-            if item.kenburns:
-                c_list = [core.FFMPEG, "-y", "-v", "error", "-i", str(still_png)]
+        use_ac = bool(anti_copy_cfg is not None and getattr(anti_copy_cfg, "enabled", False))
+        clean_eff = bool(clean or (use_ac and getattr(anti_copy_cfg, "clean_metadata", True)))
+        enc_opts = core.encode_args(clean=clean_eff)
+
+        if not use_ac:
+            raw_mp4 = tmp_dir / "raw.mp4"
+
+            def _build_cmd(cur_enc: list[str]) -> list[str]:
+                if item.kenburns:
+                    c_list = [core.FFMPEG, "-y", "-v", "error", "-i", str(still_png)]
+                else:
+                    c_list = [core.FFMPEG, "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-i", str(still_png)]
+                if has_audio:
+                    c_list += ["-i", resolved_audio]
+                c_list += ["-map", "0:v:0"]
+                if has_audio:
+                    c_list += ["-map", "1:a:0?"]
+                if item.kenburns:
+                    total_f = max(1, int(round(dur * fps)))
+                    c_list += [
+                        "-vf",
+                        f"zoompan=z='min(zoom+0.0008,1.08)':d={total_f}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps}",
+                    ]
+                c_list += ["-r", str(fps), "-t", f"{dur:.3f}"]
+                c_list += cur_enc
+                if has_audio:
+                    c_list += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
+                c_list.append(str(raw_mp4))
+                return c_list
+
+            if cancel_cb and cancel_cb():
+                raise core.Cancelled()
+            res = subprocess.run(_build_cmd(enc_opts), capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_opts):
+                res = subprocess.run(_build_cmd(core.sw_encode_args(clean=clean_eff)), capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.strip() or f"ffmpeg retornou código {res.returncode}.")
+
+            if progress_cb:
+                progress_cb(0.85)
+            if clean_eff:
+                core.clean_video(raw_mp4, out_p)
             else:
-                c_list = [core.FFMPEG, "-y", "-v", "error", "-loop", "1", "-framerate", str(fps), "-i", str(still_png)]
-            if has_audio:
-                c_list += ["-i", resolved_audio]
-            c_list += ["-map", "0:v:0"]
-            if has_audio:
-                c_list += ["-map", "1:a:0?"]
-            if item.kenburns:
-                total_f = max(1, int(round(dur * fps)))
-                c_list += [
-                    "-vf",
-                    f"zoompan=z='min(zoom+0.0008,1.08)':d={total_f}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps}",
-                ]
-            c_list += ["-r", str(fps), "-t", f"{dur:.3f}"]
-            c_list += enc_opts
-            if has_audio:
-                c_list += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
-            c_list.append(str(raw_mp4))
-            return c_list
+                shutil.copy2(raw_mp4, out_p)
+            if progress_cb:
+                progress_cb(1.0)
+            return out_p
 
-        enc_opts = core.encode_args(clean=clean)
-        cmd = _build_cmd(enc_opts)
+        # Encode único com Anti-Cópia injetado no filter_complex (elimina raw->clean->anticopy)
+        import anti_copy
 
-        if cancel_cb and cancel_cb():
-            raise core.Cancelled()
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-        if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_opts):
-            cmd_sw = _build_cmd(core.sw_encode_args(clean=clean))
-            res = subprocess.run(cmd_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
-        if res.returncode != 0:
-            raise RuntimeError(res.stderr.strip() or f"ffmpeg retornou código {res.returncode}.")
+        has_text = bool(anti_copy_cfg.has_sensitive_text) or bool(item.ensure_blocks())
+        ac_eff = anti_copy.AntiCopyConfig.from_dict(anti_copy_cfg.to_dict())
+        ac_eff.enabled = True
+        ac_eff.has_sensitive_text = has_text
+        ac_eff.seed = anti_copy_cfg.seed
 
-        if progress_cb:
-            progress_cb(0.85)
-        if clean:
-            core.clean_video(raw_mp4, out_p)
+        silences: list[tuple[float, float]] = []
+        if ac_eff.micro_cuts_silences and has_audio and dur >= 2.2:
+            silences = anti_copy.detect_silences(
+                resolved_audio,
+                duration=dur,
+                ffmpeg_bin=core.FFMPEG,
+                min_duration=ac_eff.silence_min_duration,
+            )
+
+        plan = anti_copy.build_anti_copy_plan(
+            dur,
+            has_audio=has_audio,
+            silences=silences,
+            cfg=ac_eff,
+            attempt=1,
+        )
+
+        inputs: list[str] = (
+            ["-i", str(still_png)]
+            if item.kenburns
+            else ["-loop", "1", "-framerate", str(fps), "-i", str(still_png)]
+        )
+        next_idx = 1
+        if has_audio:
+            inputs += ["-i", resolved_audio]
+            audio_idx = next_idx
+            next_idx += 1
         else:
-            shutil.copy2(raw_mp4, out_p)
-        if progress_cb:
-            progress_cb(1.0)
-        return out_p
+            audio_idx = None
+
+        ov_idx: int | None = None
+        if ac_eff.light_overlay:
+            ac_ov = anti_copy.build_overlay_png(
+                tmp_dir / "ac_ov.png",
+                width,
+                height,
+                text=ac_eff.overlay_text,
+                opacity=plan.overlay_opacity,
+                seed=plan.overlay_seed,
+            )
+            inputs += ["-loop", "1", "-i", str(ac_ov)]
+            ov_idx = next_idx
+
+        base_parts: list[str] = []
+        if item.kenburns:
+            total_f = max(1, int(round(dur * fps)))
+            base_parts.append(
+                f"[0:v]zoompan=z='min(zoom+0.0008,1.08)':d={total_f}:"
+                f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps},"
+                f"setsar=1,format=yuv420p[v_base]"
+            )
+        else:
+            base_parts.append(
+                f"[0:v]trim=duration={dur:.4f},setpts=PTS-STARTPTS,"
+                f"fps={fps},scale={width}:{height},setsar=1,format=yuv420p[v_base]"
+            )
+
+        a_base_label: str | None = None
+        if audio_idx is not None:
+            base_parts.append(f"[{audio_idx}:a:0]atrim=duration={dur:.4f},asetpts=PTS-STARTPTS[a_base]")
+            a_base_label = "[a_base]"
+
+        ac_parts, v_out, a_out = anti_copy.append_anti_copy_filters(
+            "[v_base]",
+            a_base_label,
+            plan,
+            width=width,
+            height=height,
+            fps=float(fps),
+            overlay_input_idx=ov_idx,
+            cfg=ac_eff,
+            prefix="ac",
+        )
+        full_fc = ";".join(base_parts + ac_parts)
+        tmp_out = out_p.parent / f"{out_p.stem}.batch_ac_tmp{out_p.suffix or '.mp4'}"
+
+        def _build_ac_cmd(cur_enc: list[str]) -> list[str]:
+            cmd = [
+                core.FFMPEG, "-y", "-v", "error",
+                *inputs,
+                "-filter_complex", full_fc,
+                "-map", v_out,
+                "-r", str(fps),
+            ]
+            if a_out is not None:
+                cmd += ["-map", a_out, "-c:a", "aac", "-b:a", "192k"]
+            cmd += list(cur_enc)
+            if clean_eff:
+                cmd = anti_copy.ensure_clean_metadata_flags(cmd)
+            cmd.append(str(tmp_out))
+            return cmd
+
+        try:
+            if cancel_cb and cancel_cb():
+                raise core.Cancelled()
+            res = subprocess.run(_build_ac_cmd(enc_opts), capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_opts):
+                res = subprocess.run(_build_ac_cmd(core.sw_encode_args(clean=clean_eff)), capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
+            if res.returncode != 0 or not tmp_out.exists():
+                raise RuntimeError(res.stderr.strip() or f"ffmpeg retornou código {res.returncode}.")
+            if clean_eff:
+                core.exiftool_clean(tmp_out)
+            os.replace(tmp_out, out_p)
+            if progress_cb:
+                progress_cb(1.0)
+            return out_p
+        finally:
+            if tmp_out.exists():
+                try:
+                    tmp_out.unlink()
+                except OSError:
+                    pass
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

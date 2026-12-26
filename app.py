@@ -2596,14 +2596,18 @@ class Main(QMainWindow):
                 out_file = core.output_name(out_dir, job.reel, photo_path)
 
                 def prog(p: float, i=idx):
-                    scale = 0.8 if ac_cfg.enabled else 1.0
-                    overall = (i + p * scale) / total
+                    overall = (i + p) / total
                     self._export_worker.signals.progress.emit(overall)
 
-                core.render(job, out_file, wm=wm, clean=clean, progress_cb=prog, cancel_cb=lambda: self.cancel_flag)
-                if ac_cfg.enabled and not self.cancel_flag:
-                    anti_copy.apply_anti_copy(out_file, cfg=ac_cfg, cancel_cb=lambda: self.cancel_flag)
-                    self._export_worker.signals.progress.emit((idx + 1) / total)
+                core.render(
+                    job,
+                    out_file,
+                    wm=wm,
+                    clean=clean,
+                    anti_copy_cfg=ac_cfg if ac_cfg.enabled else None,
+                    progress_cb=prog,
+                    cancel_cb=lambda: self.cancel_flag,
+                )
                 done_files.append(str(out_file))
             return done_files
 

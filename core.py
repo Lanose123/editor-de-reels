@@ -2108,10 +2108,15 @@ def render(
     out_path: str | Path,
     wm: Watermark | None = None,
     clean: bool = True,
+    anti_copy_cfg=None,
     progress_cb: Callable[[float], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> Path:
-    """Gera o Reels final: intro com foto nova + restante do vídeo original + áudio original."""
+    """Gera o Reels final: intro com foto nova + restante do vídeo original + áudio original.
+
+    Quando `anti_copy_cfg` está habilitado, injeta os filtros Anti-Cópia diretamente no
+    `filter_complex` final (encode único, eliminando o 2º passe de re-encode).
+    """
     info = job.info or probe(job.reel)
     # Foto até o fim (Reels todo parado): o vídeo inteiro vira a foto nova, sem emenda.
     fps = sanitize_fps(info.fps or 30.0)
@@ -2188,48 +2193,173 @@ def render(
         if cancel_cb and cancel_cb():
             raise Cancelled()
 
-        inputs = ["-i", str(intro_path), "-i", str(job.reel)]
+        base_inputs = ["-i", str(intro_path), "-i", str(job.reel)]
         wm_layer = render_watermark(info.width, info.height, wm) if (wm and wm.enabled) else None
         trim_start = max(cut, written / fps)
         if full or (bool(info.duration) and trim_start >= info.duration - 0.05):
-            fc = f"[0:v]fps={fps_s},setsar=1,format=yuv420p"
+            base_fc = f"[0:v]fps={fps_s},setsar=1,format=yuv420p"
         else:
-            fc = (
+            base_fc = (
                 f"[1:v]trim=start={trim_start:.4f},setpts=PTS-STARTPTS,fps={fps_s},setsar=1,format=yuv420p[b];"
                 f"[0:v]fps={fps_s},setsar=1,format=yuv420p[a];[a][b]concat=n=2:v=1,fps={fps_s}"
             )
+        next_in_idx = 2
         if wm_layer is not None:
             wm_path = tmp_dir / "marca.png"
             cv2.imwrite(str(wm_path), wm_layer)
-            inputs += ["-loop", "1", "-i", str(wm_path)]
-            fc += f"[c];[c][2:v]overlay=0:0:shortest=1:format=auto,fps={fps_s},format=yuv420p[v]"
+            base_inputs += ["-loop", "1", "-i", str(wm_path)]
+            base_fc += f"[c];[c][2:v]overlay=0:0:shortest=1:format=auto,fps={fps_s},format=yuv420p[v_base]"
+            next_in_idx = 3
         else:
-            fc += "[v]"
+            base_fc += "[v_base]"
 
-        def _build_final_cmd(enc_opts: list[str]) -> list[str]:
-            cmd = [FFMPEG, "-y", "-v", "error", *inputs, "-filter_complex", fc, "-map", "[v]", "-r", fps_s]
-            if info.has_audio:
-                cmd += ["-map", "1:a:0", "-c:a", "copy"]
-            cmd += [*enc_opts, str(out_p)]
-            return cmd
+        use_ac = bool(anti_copy_cfg is not None and getattr(anti_copy_cfg, "enabled", False))
+        clean_eff = bool(clean or (use_ac and getattr(anti_copy_cfg, "clean_metadata", True)))
+        enc_opts = encode_args(clean_eff)
 
-        enc_opts = encode_args(clean)
-        res = subprocess.run(
-            _build_final_cmd(enc_opts),
-            capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW,
-        )
-        if res.returncode != 0 and is_hw_encoder(enc_opts):
-            # Fallback automático de HW (ex.: h264_qsv) para software (libx264/libopenh264/mpeg4)
+        if not use_ac:
+            def _build_final_cmd(cur_enc: list[str]) -> list[str]:
+                cmd = [FFMPEG, "-y", "-v", "error", *base_inputs, "-filter_complex", base_fc, "-map", "[v_base]", "-r", fps_s]
+                if info.has_audio:
+                    cmd += ["-map", "1:a:0", "-c:a", "copy"]
+                cmd += [*cur_enc, str(out_p)]
+                return cmd
+
             res = subprocess.run(
-                _build_final_cmd(sw_encode_args(clean)),
+                _build_final_cmd(enc_opts),
                 capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW,
             )
-        if res.returncode != 0:
-            raise RuntimeError(res.stderr or "Erro ao gerar vídeo final")
-        if clean:
-            exiftool_clean(out_p)
-        if progress_cb:
-            progress_cb(1.0)
-        return out_p
+            if res.returncode != 0 and is_hw_encoder(enc_opts):
+                res = subprocess.run(
+                    _build_final_cmd(sw_encode_args(clean_eff)),
+                    capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW,
+                )
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr or "Erro ao gerar vídeo final")
+            if clean_eff:
+                exiftool_clean(out_p)
+            if progress_cb:
+                progress_cb(1.0)
+            return out_p
+
+        # Encode único com cadeia Anti-Cópia injetada diretamente no filter_complex + Gate KPI
+        import anti_copy
+
+        has_text = bool(anti_copy_cfg.has_sensitive_text) or (
+            job.text.mode != "none" and bool((job.text.text or "").strip() or job.text.boxes)
+        )
+        ac_eff = anti_copy.AntiCopyConfig.from_dict(anti_copy_cfg.to_dict())
+        ac_eff.enabled = True
+        ac_eff.has_sensitive_text = has_text
+        ac_eff.seed = anti_copy_cfg.seed
+
+        silences: list[tuple[float, float]] = []
+        if ac_eff.micro_cuts_silences and info.has_audio and info.duration >= 2.2:
+            silences = anti_copy.detect_silences(
+                job.reel,
+                duration=info.duration,
+                ffmpeg_bin=FFMPEG,
+                min_duration=ac_eff.silence_min_duration,
+            )
+
+        max_attempts = max(1, int(ac_eff.max_gate_attempts)) if ac_eff.enable_kpi_gate else 1
+        best_tmp = out_p.parent / f"{out_p.stem}.render_ac_best{out_p.suffix or '.mp4'}"
+        attempt_tmp = out_p.parent / f"{out_p.stem}.render_ac_tmp{out_p.suffix or '.mp4'}"
+        best_rank: tuple[int, float, float] | None = None
+
+        try:
+            for attempt in range(1, max_attempts + 1):
+                if cancel_cb and cancel_cb():
+                    raise Cancelled()
+                plan = anti_copy.build_anti_copy_plan(
+                    info.duration,
+                    has_audio=info.has_audio,
+                    silences=silences,
+                    cfg=ac_eff,
+                    attempt=attempt,
+                )
+                run_inputs = list(base_inputs)
+                ov_idx: int | None = None
+                if ac_eff.light_overlay:
+                    ac_ov = anti_copy.build_overlay_png(
+                        tmp_dir / f"ac_ov_{attempt}.png",
+                        info.width,
+                        info.height,
+                        text=ac_eff.overlay_text,
+                        opacity=plan.overlay_opacity,
+                        seed=plan.overlay_seed,
+                    )
+                    run_inputs += ["-loop", "1", "-i", str(ac_ov)]
+                    ov_idx = next_in_idx
+
+                ac_parts, v_out, a_out = anti_copy.append_anti_copy_filters(
+                    "[v_base]",
+                    "[1:a:0]" if info.has_audio else None,
+                    plan,
+                    width=info.width,
+                    height=info.height,
+                    fps=fps,
+                    overlay_input_idx=ov_idx,
+                    cfg=ac_eff,
+                    prefix="ac",
+                )
+                full_fc = f"{base_fc};{';'.join(ac_parts)}"
+
+                def _build_ac_cmd(cur_enc: list[str]) -> list[str]:
+                    cmd = [FFMPEG, "-y", "-v", "error", *run_inputs, "-filter_complex", full_fc, "-map", v_out, "-r", fps_s]
+                    if a_out is not None:
+                        cmd += ["-map", a_out, "-c:a", "aac", "-b:a", "192k"]
+                    cmd += list(cur_enc)
+                    if clean_eff:
+                        cmd = anti_copy.ensure_clean_metadata_flags(cmd)
+                    cmd.append(str(attempt_tmp))
+                    return cmd
+
+                res = subprocess.run(
+                    _build_ac_cmd(enc_opts),
+                    capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW,
+                )
+                if res.returncode != 0 and is_hw_encoder(enc_opts):
+                    res = subprocess.run(
+                        _build_ac_cmd(sw_encode_args(clean_eff)),
+                        capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW,
+                    )
+                if res.returncode != 0 or not attempt_tmp.exists():
+                    raise RuntimeError(res.stderr or "Erro ao gerar vídeo final com Anti-Cópia")
+
+                metrics = anti_copy._evaluate_gate_if_possible(
+                    Path(job.reel),
+                    attempt_tmp,
+                    ac_eff,
+                    ffmpeg_bin=FFMPEG,
+                    ffprobe_bin=FFPROBE,
+                    attempt=attempt,
+                )
+                rank = anti_copy._metrics_rank(metrics)
+                if best_rank is None or rank >= best_rank:
+                    best_rank = rank
+                    os.replace(attempt_tmp, best_tmp)
+                elif attempt_tmp.exists():
+                    try:
+                        attempt_tmp.unlink()
+                    except OSError:
+                        pass
+
+                if metrics is None or metrics.passed:
+                    break
+
+            if clean_eff:
+                exiftool_clean(best_tmp)
+            os.replace(best_tmp, out_p)
+            if progress_cb:
+                progress_cb(1.0)
+            return out_p
+        finally:
+            for p_tmp in (attempt_tmp, best_tmp):
+                if p_tmp.exists():
+                    try:
+                        p_tmp.unlink()
+                    except OSError:
+                        pass
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

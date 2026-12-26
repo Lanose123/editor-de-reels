@@ -1192,9 +1192,12 @@ class BatchCreatePage(QWidget):
         def run_all() -> int:
             for idx, it in enumerate(items_snapshot, 1):
                 dst = Path(out_dir) / f"reel_lote_{idx:03d}.mp4"
-                batch_create.render_batch_item(it, dst, clean=clean)
-                if ac_cfg.enabled:
-                    anti_copy.apply_anti_copy(dst, cfg=ac_cfg)
+                batch_create.render_batch_item(
+                    it,
+                    dst,
+                    clean=clean,
+                    anti_copy_cfg=ac_cfg if ac_cfg.enabled else None,
+                )
                 it.status = "Pronto"
                 if w is not None:
                     w.signals.progress.emit(float(idx))
