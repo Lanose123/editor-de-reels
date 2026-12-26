@@ -523,6 +523,17 @@ class SceneSplitterPage(QWidget):
             self.progress.setValue(100)
             self._refresh_list()
             self._log(f"✓ Concluído: {res['ok']} ok, {res['failed']} falha(s). Pasta: {out_dir}")
+            outs = [p for p in (res.get("outputs") or []) if p and Path(p).is_file()]
+            if outs:
+                import app_bus
+
+                app_bus.get_bus().emit_media_attached(
+                    outs,
+                    kind="video",
+                    source="separador_cena",
+                    target_tools=["trocar_video", "postador"],
+                    profile_id=self.profile.id if self.profile else "",
+                )
 
         def _fail(err: str) -> None:
             _cleanup()

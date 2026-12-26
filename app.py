@@ -1077,6 +1077,61 @@ class Main(QMainWindow):
         self.ai_config_page.config_saved.connect(self.set_active_profile)
         self.flow_page.profile_updated.connect(self.set_active_profile)
 
+        import app_bus
+
+        self.bus = app_bus.get_bus()
+        self.bus_bridge = app_bus.create_qt_bridge(self.bus, self)
+        self.bus_bridge.midia_anexada.connect(self._on_ipc_media_attached)
+        self._register_shutdown_hooks()
+
+    def _register_shutdown_hooks(self) -> None:
+        import app_bus
+
+        def _stop_timers() -> None:
+            if self._reload_timer.isActive():
+                self._reload_timer.stop()
+            if hasattr(self, "poster_page"):
+                self.poster_page.stop_timers()
+            if hasattr(self, "flow_page") and getattr(self.flow_page, "_tick_timer", None) is not None:
+                self.flow_page._tick_timer.stop()
+
+        def _cancel_all() -> None:
+            self.cancel_flag = True
+            for attr in ("batch_page", "swap_video_page", "scene_splitter_page", "flow_page", "poster_page"):
+                pg = getattr(self, attr, None)
+                if pg is not None and hasattr(pg, "_cancelled"):
+                    pg._cancelled = True
+
+        def _close_drivers() -> None:
+            if hasattr(self, "flow_page"):
+                self.flow_page.shutdown()
+            if hasattr(self, "poster_page"):
+                self.poster_page.shutdown()
+
+        def _release_views() -> None:
+            if getattr(self, "bus_bridge", None) is not None:
+                self.bus_bridge.close()
+            if getattr(self, "_log_dlg", None) is not None:
+                self._log_dlg.close()
+
+        def _persist_state() -> None:
+            save_config(self.cfg)
+
+        self.bus.register_shutdown_hook(app_bus.SHUTDOWN_PHASE_TIMERS, "timers", _stop_timers)
+        self.bus.register_shutdown_hook(app_bus.SHUTDOWN_PHASE_CANCEL, "cancel_workers", _cancel_all)
+        self.bus.register_shutdown_hook(app_bus.SHUTDOWN_PHASE_DRIVERS, "playwright_and_webengine", _close_drivers)
+        self.bus.register_shutdown_hook(app_bus.SHUTDOWN_PHASE_VIEWS, "views_and_bridge", _release_views)
+        self.bus.register_shutdown_hook(app_bus.SHUTDOWN_PHASE_PERSIST, "persist_config", _persist_state)
+
+    def _on_ipc_media_attached(self, ev) -> None:
+        paths = ev.payload.get("paths") or []
+        kind = ev.payload.get("kind", "")
+        targets = ev.payload.get("target_tools") or []
+        if kind == "video" and paths and "postador" in targets and hasattr(self, "poster_page"):
+            added = self.poster_page.enqueue_media_paths(paths)
+            if added:
+                self.status.setText(f"IPC: {added} vídeo(s) de '{ev.source}' sincronizados com o Postador.")
+
     def set_active_profile(self, prof) -> None:
         self.batch_page.set_profile(prof)
         self.profile_page.set_profile(prof)
@@ -1085,6 +1140,8 @@ class Main(QMainWindow):
         self.swap_video_page.set_profile(prof)
         self.scene_splitter_page.set_profile(prof)
         self.flow_page.set_profile(prof)
+        if hasattr(self, "bus"):
+            self.bus.emit_profile_changed(prof.id if prof is not None else "", profile=prof, source="app")
         if hasattr(self, "sb_profile_lbl"):
             if prof is not None:
                 st = f" • {prof.niche_style}" if prof.niche_style else ""
@@ -2652,15 +2709,22 @@ class Main(QMainWindow):
             self.status.setText(f"Cancelado. {len(files)} vídeo(s) salvo(s).")
         else:
             self.status.setText(f"Concluído! {len(files)} vídeo(s) salvo(s) em {self.cfg['output']}")
+        if files and hasattr(self, "bus"):
+            self.bus.emit_media_attached(files, kind="video", source="trocar_foto", target_tools=["postador"])
         self.update_summary()
 
     def closeEvent(self, event) -> None:
-        self.cancel_flag = True
-        if getattr(self, "_log_dlg", None) is not None:
-            self._log_dlg.close()
-        if hasattr(self, "flow_page"):
-            self.flow_page.shutdown()
-        save_config(self.cfg)
+        if hasattr(self, "bus"):
+            self.bus.run_ordered_shutdown(source="app")
+        else:
+            self.cancel_flag = True
+            if getattr(self, "_log_dlg", None) is not None:
+                self._log_dlg.close()
+            if hasattr(self, "flow_page"):
+                self.flow_page.shutdown()
+            if hasattr(self, "poster_page"):
+                self.poster_page.shutdown()
+            save_config(self.cfg)
         super().closeEvent(event)
 
 

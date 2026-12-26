@@ -47,6 +47,11 @@ class AIConfig:
     must_include: str = ""
     avoid_words: str = ""
     extra_instructions: str = ""
+    # Seleção de modelos por finalidade/tarefa (vazio = herda padrão global/catálogo)
+    fast_model: str = ""
+    strong_model: str = ""
+    vision_model: str = ""
+    flow_model: str = ""
 
 
 @dataclass

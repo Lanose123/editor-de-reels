@@ -476,9 +476,83 @@ class PosterPage(QWidget):
             self, "Selecionar vídeos .mp4", "", "Vídeos (*.mp4 *.mov *.m4v)"
         )
         if files:
-            self.queue.add_videos(files)
-            self._refresh_queue_list()
+            self.enqueue_media_paths(files)
+
+    def enqueue_media_paths(self, paths: list[str], *, caption: str = "", first_comment: str = "") -> int:
+        """Anexa vídeos à fila do Postador sem duplicar `video_path` já enfileirado."""
+        existing = {str(Path(it.video_path).resolve()) for it in self.queue.items if it.video_path}
+        fresh: list[str] = []
+        for p in paths:
+            if not p:
+                continue
+            rp = str(Path(p).resolve())
+            if rp not in existing and Path(p).is_file():
+                existing.add(rp)
+                fresh.append(str(p))
+        if not fresh:
+            return 0
+        added = self.queue.add_videos(fresh, caption=caption, first_comment=first_comment)
+        self._refresh_queue_list()
+        self._autosave()
+        try:
+            import app_bus
+
+            app_bus.get_bus().emit_queue_updated(
+                "postador",
+                len(self.queue.items),
+                summary=f"+{len(added)} vídeo(s) anexado(s)",
+                source="postador",
+            )
+        except Exception:
+            pass
+        return len(added)
+
+    def stop_timers(self) -> None:
+        """Fase 1 do shutdown ordenado: interrompe timers ativos da aba Postador."""
+        if self._tick_timer.isActive():
+            self._tick_timer.stop()
+
+    def shutdown(self) -> None:
+        """Encerra driver Playwright, libera QWebEnginePage/Profile sem vazamento e salva fila."""
+        import app_logging
+
+        lg = app_logging.get_logger("poster_ui")
+        self.stop_timers()
+        self._cancelled = True
+        self._paused = True
+        self._posting_now = False
+
+        if self._driver is not None:
+            try:
+                self._driver.close()
+            except Exception as exc:
+                lg.warning("Falha ao fechar driver Playwright do Postador: %s", exc)
+            self._driver = None
+
+        if self._web_view is not None:
+            try:
+                self._web_view.stop()
+                page = self._web_view.page()
+                # Desvincula QWebEnginePage antes de liberar QWebEngineProfile (evita leak Qt)
+                if page is not None:
+                    self._web_view.setPage(None)
+                    page.deleteLater()
+                self._web_view.deleteLater()
+            except Exception as exc:
+                lg.warning("Falha ao liberar QWebEngineView do Postador: %s", exc)
+            self._web_view = None
+
+        if self._web_profile is not None:
+            try:
+                self._web_profile.deleteLater()
+            except Exception as exc:
+                lg.warning("Falha ao liberar QWebEngineProfile do Postador: %s", exc)
+            self._web_profile = None
+
+        try:
             self._autosave()
+        except Exception as exc:
+            lg.warning("Falha ao salvar fila do Postador no shutdown: %s", exc)
 
     def _import_reelsproj(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

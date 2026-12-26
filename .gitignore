@@ -21,6 +21,7 @@ exemplo-do-pc/
 build/dist/
 build/work/
 edicoes/previews/
+edicoes/ipc_state.json
 
 # Pastas de vídeos de referência mantidas intencionalmente no repositório
 !reels-a-serem-editados/

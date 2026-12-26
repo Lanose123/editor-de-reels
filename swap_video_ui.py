@@ -627,6 +627,17 @@ class SwapVideoPage(QWidget):
             self.progress.setValue(100)
             self._refresh_queue()
             self._log(f"✓ Lote concluído: {ok} gerado(s), {failed} falha(s). Pasta: {out_dir}")
+            out_files = [it.out_path for it in items_snap if it.out_path and Path(it.out_path).is_file()]
+            if out_files:
+                import app_bus
+
+                app_bus.get_bus().emit_media_attached(
+                    out_files,
+                    kind="video",
+                    source="trocar_video",
+                    target_tools=["postador"],
+                    profile_id=self.profile.id if self.profile else "",
+                )
 
         def _fail(err: str) -> None:
             _cleanup()

@@ -1187,21 +1187,29 @@ class BatchCreatePage(QWidget):
             it.status = "Processando..."
         self._refresh_queue()
 
+        self._cancelled = False
+        exported_paths: list[str] = []
         w: ui_common.Worker | None = None
 
         def run_all() -> int:
+            done_n = 0
             for idx, it in enumerate(items_snapshot, 1):
+                if self._cancelled:
+                    break
                 dst = Path(out_dir) / f"reel_lote_{idx:03d}.mp4"
                 batch_create.render_batch_item(
                     it,
                     dst,
                     clean=clean,
                     anti_copy_cfg=ac_cfg if ac_cfg.enabled else None,
+                    cancel_cb=lambda: self._cancelled,
                 )
                 it.status = "Pronto"
+                exported_paths.append(str(dst))
+                done_n = idx
                 if w is not None:
                     w.signals.progress.emit(float(idx))
-            return total
+            return done_n
 
         w = ui_common.Worker(run_all)
         self._active_workers.append(w)
@@ -1218,14 +1226,30 @@ class BatchCreatePage(QWidget):
             self.top_pct_lbl.setText(f"{done}/{total} ({pct}%)")
             self.fold_lbl.setText(f"⏳ Exportando {done}/{total}…")
             self._refresh_queue()
+            import app_bus
+
+            app_bus.get_bus().emit_task_progress("batch_export", done / max(1, total), status="Exportando", tool="criar_lote", source="criar_lote")
 
         def _done(n: int) -> None:
             _cleanup()
             self.prog.setValue(n)
-            self.top_pct_lbl.setText(f"{n}/{n} (100%)")
+            self.top_pct_lbl.setText(f"{n}/{total} ({int(round((n / max(1, total)) * 100))}%)")
             self._refresh_queue()
-            self.fold_lbl.setText(f"✓ {n} vídeos exportados em {out_dir}")
-            QMessageBox.information(self, "Concluído", f"{n} vídeos gerados em:\n{out_dir}")
+            if exported_paths:
+                import app_bus
+
+                app_bus.get_bus().emit_media_attached(
+                    exported_paths,
+                    kind="video",
+                    source="criar_lote",
+                    target_tools=["postador"],
+                    profile_id=self.profile.id if self.profile else "",
+                )
+            if self._cancelled:
+                self.fold_lbl.setText(f"Cancelado: {n}/{total} vídeo(s) exportado(s) em {out_dir}")
+            else:
+                self.fold_lbl.setText(f"✓ {n} vídeos exportados em {out_dir}")
+                QMessageBox.information(self, "Concluído", f"{n} vídeos gerados em:\n{out_dir}")
 
         def _fail(err: str) -> None:
             _cleanup()

@@ -1,25 +1,79 @@
 """Integração com a API do Gemini para geração de legendas, reescrita e combinação em massa."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
+import app_logging
 import emojis
 import ig_skills
+import model_catalog
 import profiles
 import ui_common
 
+logger = app_logging.get_logger(__name__)
+
+_TASK_CTX: contextvars.ContextVar[tuple[str, profiles.ModelProfile | None]] = contextvars.ContextVar(
+    "gemini_task_ctx", default=(model_catalog.TASK_DEFAULT, None)
+)
+
+
+@contextlib.contextmanager
+def _task_context(task: str, profile: profiles.ModelProfile | None):
+    tok = _TASK_CTX.set((task, profile))
+    try:
+        yield
+    finally:
+        _TASK_CTX.reset(tok)
+
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 AVAILABLE_MODELS = [
-    ("Gemini 3.8 Flash", "gemini-3.8-flash"),
-    ("Gemini 3.6 Flash", "gemini-3.6-flash"),
-    ("Gemini 3.5 Flash Lite", "gemini-3.5-flash-lite"),
-    ("Gemini 3.1 Flash Lite", "gemini-3.1-flash-lite"),
+    (spec.label, spec.id)
+    for spec in model_catalog.list_models(purpose=model_catalog.PURPOSE_COPY_REWRITE, provider="google_gemini")
 ]
-GEMINI_MODEL = "gemini-3.6-flash"
+GEMINI_MODEL = model_catalog.default_model_for_task(model_catalog.TASK_DEFAULT)
+
+_EXEC_LOCK = threading.Lock()
+_LAST_EXECUTION: model_catalog.ModelExecutionResult | None = None
+_EXEC_LISTENERS: list[Callable[[model_catalog.ModelExecutionResult], None]] = []
+
+
+def _record_execution(res: model_catalog.ModelExecutionResult) -> None:
+    global _LAST_EXECUTION
+    with _EXEC_LOCK:
+        _LAST_EXECUTION = res
+        listeners = list(_EXEC_LISTENERS)
+    for cb in listeners:
+        try:
+            cb(res)
+        except Exception as exc:
+            logger.debug("Listener de execução de modelo falhou: %s", exc)
+
+
+def get_last_execution() -> model_catalog.ModelExecutionResult | None:
+    with _EXEC_LOCK:
+        return _LAST_EXECUTION
+
+
+def subscribe_execution(cb: Callable[[model_catalog.ModelExecutionResult], None]) -> None:
+    with _EXEC_LOCK:
+        if cb not in _EXEC_LISTENERS:
+            _EXEC_LISTENERS.append(cb)
+
+
+def unsubscribe_execution(cb: Callable[[model_catalog.ModelExecutionResult], None]) -> None:
+    with _EXEC_LOCK:
+        if cb in _EXEC_LISTENERS:
+            _EXEC_LISTENERS.remove(cb)
 
 
 def get_model() -> str:
@@ -29,8 +83,57 @@ def get_model() -> str:
 
 def set_model(model_id: str) -> None:
     cfg = ui_common.load_config()
-    cfg["gemini_model"] = model_id.strip()
+    cfg["gemini_model"] = (model_id or "").strip()
     ui_common.save_config(cfg)
+
+
+def get_fast_model() -> str:
+    cfg = ui_common.load_config()
+    return (cfg.get("gemini_fast_model") or model_catalog.default_model_for_task(model_catalog.TASK_BATCH_FAST)).strip()
+
+
+def set_fast_model(model_id: str) -> None:
+    cfg = ui_common.load_config()
+    cfg["gemini_fast_model"] = (model_id or "").strip()
+    ui_common.save_config(cfg)
+
+
+def get_strong_model() -> str:
+    cfg = ui_common.load_config()
+    return (cfg.get("gemini_strong_model") or model_catalog.default_model_for_task(model_catalog.TASK_HOOK_STRONG)).strip()
+
+
+def set_strong_model(model_id: str) -> None:
+    cfg = ui_common.load_config()
+    cfg["gemini_strong_model"] = (model_id or "").strip()
+    ui_common.save_config(cfg)
+
+
+def resolve_model_for_task(
+    task: str = model_catalog.TASK_DEFAULT,
+    profile: profiles.ModelProfile | None = None,
+) -> str:
+    """Resolve o modelo ativo para uma tarefa: override do perfil -> config global -> catálogo."""
+    ai = profile.ai_config if profile is not None else None
+    if task == model_catalog.TASK_BATCH_FAST:
+        if ai and (ai.fast_model or "").strip():
+            return ai.fast_model.strip()
+        cfg = ui_common.load_config()
+        return (cfg.get("gemini_fast_model") or model_catalog.default_model_for_task(task)).strip()
+    if task == model_catalog.TASK_HOOK_STRONG:
+        if ai and (ai.strong_model or "").strip():
+            return ai.strong_model.strip()
+        cfg = ui_common.load_config()
+        return (cfg.get("gemini_strong_model") or get_model() or model_catalog.default_model_for_task(task)).strip()
+    if task == model_catalog.TASK_VISION_OCR:
+        if ai and (ai.vision_model or "").strip():
+            return ai.vision_model.strip()
+        return model_catalog.default_model_for_task(task)
+    if task == model_catalog.TASK_IMAGE_FLOW:
+        if ai and (ai.flow_model or "").strip():
+            return ai.flow_model.strip()
+        return model_catalog.default_model_for_task(task)
+    return get_model()
 
 
 def get_api_key() -> str:
@@ -44,24 +147,146 @@ def set_api_key(key: str) -> None:
     ui_common.save_config(cfg)
 
 
-def _call_gemini(prompt: str, api_key: str | None = None) -> str:
-    import time
+def preflight_check(
+    api_key: str | None = None,
+    *,
+    model_id: str | None = None,
+    task: str = model_catalog.TASK_DEFAULT,
+    profile: profiles.ModelProfile | None = None,
+    timeout_s: int = 10,
+) -> model_catalog.PreflightResult:
+    """Valida chave API, endpoint HTTPS e disponibilidade do modelo antes de disparar lote/teste."""
+    target_model = (model_id or resolve_model_for_task(task, profile=profile)).strip()
+    endpoint = f"{GEMINI_API_BASE}/{target_model}"
+    key = (api_key if api_key is not None else get_api_key()).strip()
+
+    if not key:
+        return model_catalog.PreflightResult(
+            ok=False,
+            provider="google_gemini",
+            model_id=target_model,
+            endpoint=endpoint,
+            status_code=None,
+            latency_ms=0,
+            message="Chave da API Gemini ausente. Configure em ⚙ Config AI ou variável GEMINI_API_KEY.",
+        )
+    if len(key) < 12 or " " in key:
+        return model_catalog.PreflightResult(
+            ok=False,
+            provider="google_gemini",
+            model_id=target_model,
+            endpoint=endpoint,
+            status_code=None,
+            latency_ms=0,
+            message="Formato de chave da API Gemini inválido (muito curta ou contém espaços).",
+        )
+
+    chain = model_catalog.build_fallback_chain(target_model, purpose=model_catalog.PURPOSE_COPY_REWRITE)
+    t0 = time.monotonic()
+    primary_code: int | None = None
+    primary_err = ""
+
+    for idx, spec in enumerate(chain):
+        url = f"{GEMINI_API_BASE}/{spec.id}?key={key}"
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=max(3, int(timeout_s))) as resp:
+                code = int(getattr(resp, "status", 200) or 200)
+                _ = resp.read(512)
+            lat = int(round((time.monotonic() - t0) * 1000))
+            if idx == 0:
+                return model_catalog.PreflightResult(
+                    ok=True,
+                    provider=spec.provider,
+                    model_id=spec.id,
+                    endpoint=f"{GEMINI_API_BASE}/{spec.id}",
+                    status_code=code,
+                    latency_ms=lat,
+                    message=f"Pré-flight OK: {spec.label} disponível ({lat}ms).",
+                )
+            return model_catalog.PreflightResult(
+                ok=True,
+                provider=spec.provider,
+                model_id=target_model,
+                endpoint=f"{GEMINI_API_BASE}/{spec.id}",
+                status_code=code,
+                latency_ms=lat,
+                message=f"Primário '{target_model}' indisponível ({primary_code}), mas fallback '{spec.label}' está pronto ({lat}ms).",
+                fallback_available=spec.id,
+            )
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="ignore")[:180]
+            if idx == 0:
+                primary_code = int(exc.code)
+                primary_err = body
+            if exc.code in (400, 401, 403):
+                lat = int(round((time.monotonic() - t0) * 1000))
+                return model_catalog.PreflightResult(
+                    ok=False,
+                    provider=spec.provider,
+                    model_id=spec.id,
+                    endpoint=f"{GEMINI_API_BASE}/{spec.id}",
+                    status_code=int(exc.code),
+                    latency_ms=lat,
+                    message=f"Chave API rejeitada pelo endpoint ({exc.code}): {body}",
+                )
+            logger.warning("Pré-flight falhou para %s (HTTP %s): %s", spec.id, exc.code, body)
+        except urllib.error.URLError as exc:
+            lat = int(round((time.monotonic() - t0) * 1000))
+            return model_catalog.PreflightResult(
+                ok=False,
+                provider=spec.provider,
+                model_id=spec.id,
+                endpoint=f"{GEMINI_API_BASE}/{spec.id}",
+                status_code=None,
+                latency_ms=lat,
+                message=f"Endpoint Gemini inacessível ({exc.reason}). Verifique internet/proxy.",
+            )
+
+    lat = int(round((time.monotonic() - t0) * 1000))
+    return model_catalog.PreflightResult(
+        ok=False,
+        provider="google_gemini",
+        model_id=target_model,
+        endpoint=endpoint,
+        status_code=primary_code,
+        latency_ms=lat,
+        message=f"Nenhum modelo da cadeia de fallback disponível (primário HTTP {primary_code}): {primary_err}",
+    )
+
+
+def _call_gemini(
+    prompt: str,
+    api_key: str | None = None,
+    *,
+    model_id: str | None = None,
+    task: str | None = None,
+    profile: profiles.ModelProfile | None = None,
+) -> str:
+    ctx_task, ctx_profile = _TASK_CTX.get()
+    eff_task = task if task is not None else ctx_task
+    eff_profile = profile if profile is not None else ctx_profile
 
     key = (api_key or get_api_key()).strip()
     if not key:
         raise RuntimeError("Chave da API do Gemini não configurada. Adicione em ⚙ Config AI.")
 
-    primary = get_model()
-    candidates = [primary] + [mid for _, mid in AVAILABLE_MODELS if mid != primary]
+    primary = (model_id or resolve_model_for_task(eff_task, profile=eff_profile)).strip()
+    chain = model_catalog.build_fallback_chain(primary, purpose=model_catalog.PURPOSE_COPY_REWRITE)
     payload_bytes = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.9},
     }).encode("utf-8")
 
     last_err: Exception | None = None
-    for idx, model in enumerate(candidates):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+    total_attempts = 0
+    t0 = time.monotonic()
+
+    for idx, spec in enumerate(chain):
+        model = spec.id
+        url = f"{GEMINI_API_BASE}/{model}:generateContent?key={key}"
         for attempt in range(2):
+            total_attempts += 1
             req = urllib.request.Request(
                 url,
                 data=payload_bytes,
@@ -69,32 +294,75 @@ def _call_gemini(prompt: str, api_key: str | None = None) -> str:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
+                with urllib.request.urlopen(req, timeout=max(10, int(spec.timeout_s))) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 cands = data.get("candidates") or []
                 if not cands:
                     raise RuntimeError("Gemini não retornou resposta.")
                 parts = (cands[0].get("content") or {}).get("parts") or []
-                return "".join(p.get("text", "") for p in parts).strip()
+                text = "".join(p.get("text", "") for p in parts).strip()
+                lat = int(round((time.monotonic() - t0) * 1000))
+                exec_res = model_catalog.ModelExecutionResult(
+                    requested_model=primary,
+                    effective_model=model,
+                    effective_label=spec.label,
+                    used_fallback=(model != primary),
+                    attempts=total_attempts,
+                    latency_ms=lat,
+                    task=eff_task,
+                )
+                _record_execution(exec_res)
+                if exec_res.used_fallback:
+                    logger.warning("Gemini fallback ativo (%s -> %s) em %dms", primary, model, lat)
+                else:
+                    logger.info("Gemini respondeu via %s (task=%s) em %dms", model, eff_task, lat)
+                return text
             except urllib.error.HTTPError as e:
                 body = e.read().decode("utf-8", errors="ignore")
                 last_err = RuntimeError(f"Erro Gemini ({e.code} em {model}): {body[:200]}")
-                if e.code in (429, 500, 502, 503, 504):
-                    if attempt == 0:
+                logger.warning("Gemini HTTP %s em %s (tentativa %d): %s", e.code, model, attempt + 1, body[:140])
+                if e.code in (429, 404, 500, 502, 503, 504):
+                    if attempt == 0 and e.code != 404:
                         time.sleep(1.0 + idx * 0.3)
                         continue
                     break  # tenta próximo modelo de fallback
+                _record_execution(
+                    model_catalog.ModelExecutionResult(
+                        requested_model=primary,
+                        effective_model=model,
+                        effective_label=spec.label,
+                        used_fallback=(model != primary),
+                        attempts=total_attempts,
+                        latency_ms=int(round((time.monotonic() - t0) * 1000)),
+                        task=eff_task,
+                        error=str(last_err),
+                    )
+                )
                 raise last_err from e
             except urllib.error.URLError as e:
                 last_err = RuntimeError(f"Erro de conexão Gemini ({model}): {e.reason}")
+                logger.warning("Erro de rede Gemini (%s): %s", model, e.reason)
                 if attempt == 0:
                     time.sleep(1.0)
                     continue
                 break
 
+    err_msg = str(last_err) if last_err is not None else "Gemini indisponível no momento."
+    _record_execution(
+        model_catalog.ModelExecutionResult(
+            requested_model=primary,
+            effective_model="",
+            effective_label=primary,
+            used_fallback=False,
+            attempts=total_attempts,
+            latency_ms=int(round((time.monotonic() - t0) * 1000)),
+            task=eff_task,
+            error=err_msg,
+        )
+    )
     if last_err is not None:
         raise last_err
-    raise RuntimeError("Gemini indisponível no momento.")
+    raise RuntimeError(err_msg)
 
 
 def _profile_context(profile: profiles.ModelProfile) -> str:
@@ -229,8 +497,22 @@ def _mandatory_rules_block(profile: profiles.ModelProfile) -> str:
     return "\n".join(rules)
 
 
-def test_connection(api_key: str) -> str:
-    return _call_gemini("Responda apenas: OK", api_key=api_key)
+def test_connection(
+    api_key: str,
+    *,
+    model_id: str | None = None,
+    profile: profiles.ModelProfile | None = None,
+    run_preflight: bool = True,
+) -> str:
+    if run_preflight:
+        pf = preflight_check(api_key=api_key, model_id=model_id, profile=profile)
+        if not pf.ok:
+            raise RuntimeError(pf.message)
+    reply = _call_gemini("Responda apenas: OK", api_key=api_key, model_id=model_id, profile=profile)
+    ex = get_last_execution()
+    if ex is not None:
+        return f"{reply} | {ex.badge_text()}"
+    return reply
 
 
 def generate_captions(profile: profiles.ModelProfile, count: int = 10, topic: str = "") -> list[str]:
@@ -247,14 +529,15 @@ def generate_captions(profile: profiles.ModelProfile, count: int = 10, topic: st
         f"Tema/contexto extra: {topic or 'livre dentro do estilo da modelo'}\n\n"
         "Retorne APENAS um JSON válido UTF-8 com os emojis preservados, no formato: [\"frase 1\", \"frase 2\", ...]"
     )
-    raw = _call_gemini(prompt)
+    with _task_context(model_catalog.TASK_BATCH_FAST, profile):
+        raw = _call_gemini(prompt)
     m = raw[raw.find("[") : raw.rfind("]") + 1] if "[" in raw and "]" in raw else ""
     if m:
         try:
             items = json.loads(m)
             return [_enforce_user_emoji_rules(str(x), profile) for x in items if str(x).strip()]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Fallback de parse por linha em generate_captions: %s", exc)
     return [_enforce_user_emoji_rules(ln.lstrip("-•0123456789. "), profile) for ln in raw.splitlines() if ln.strip()][:count]
 
 
@@ -284,7 +567,9 @@ def rewrite_caption(caption: str, profile: profiles.ModelProfile, instruction: s
         f"INSTRUÇÃO: {instruction or 'interpretar emojis, limpar termos restritos e melhorar retenção/conversão'}\n\n"
         "Retorne APENAS a nova legenda (com emojis Unicode reais permitidos), sem aspas extras."
     )
-    return _enforce_user_emoji_rules(_call_gemini(prompt), profile)
+    with _task_context(model_catalog.TASK_HOOK_STRONG, profile):
+        raw = _call_gemini(prompt)
+    return _enforce_user_emoji_rules(raw, profile)
 
 
 def rewrite_reelsproj_hooks(
@@ -373,13 +658,14 @@ def recommend_batch_matches(
         '  "dicas": ["dica prática 1", "dica prática 2", "dica prática 3"]\n'
         "}"
     )
-    raw = _call_gemini(prompt)
+    with _task_context(model_catalog.TASK_HOOK_STRONG, profile):
+        raw = _call_gemini(prompt)
     m = raw[raw.find("{") : raw.rfind("}") + 1] if "{" in raw and "}" in raw else ""
     if m:
         try:
             return json.loads(m)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Fallback de parse em recommend_batch_matches: %s", exc)
     return {"combos": [], "dicas": [ig_skills.humanize_text(raw)]}
 
 
@@ -416,7 +702,8 @@ def optimize_poster_queue(
         '  "dicas": ["dica 1", "dica 2"]\n'
         "}"
     )
-    raw = _call_gemini(prompt)
+    with _task_context(model_catalog.TASK_HOOK_STRONG, profile):
+        raw = _call_gemini(prompt)
     m = raw[raw.find("{") : raw.rfind("}") + 1] if "{" in raw and "}" in raw else ""
     if not m:
         return {"items": [], "dicas": [ig_skills.humanize_text(raw)]}
@@ -436,6 +723,7 @@ def optimize_poster_queue(
                 com = _sanitize_clean_hook(ig_skills.humanize_text(com))
             out_items.append({"idx": entry.get("idx"), "caption": cap, "first_comment": com})
         return {"items": out_items, "dicas": [ig_skills.humanize_text(str(d)) for d in (parsed.get("dicas") or [])]}
-    except Exception:
+    except Exception as exc:
+        logger.warning("Falha ao interpretar JSON de optimize_poster_queue: %s", exc)
         return {"items": [], "dicas": [ig_skills.humanize_text(raw)]}
 

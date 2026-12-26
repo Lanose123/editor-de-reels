@@ -939,6 +939,16 @@ class FlowAutomationPage(QWidget):
                     if img_outs:
                         profiles.attach_files(self.profile, img_outs, "photos")
                         self.profile_updated.emit(self.profile)
+                if outs:
+                    import app_bus
+
+                    app_bus.get_bus().emit_media_attached(
+                        outs,
+                        kind="image",
+                        source="flow",
+                        target_tools=["trocar_foto", "criar_lote"],
+                        profile_id=self.profile.id if self.profile else "",
+                    )
                 self._refresh_queue_list()
                 self._autosave()
                 if 0 <= self._current_idx < len(self.queue.items):
