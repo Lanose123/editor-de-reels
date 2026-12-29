@@ -906,7 +906,7 @@ class Main(QMainWindow):
         # Text panel
         t_card, t_lay = card("Frase na tela")
         mode_grp = QButtonGroup(self)
-        self.rb_copy = QRadioButton("Copiar a frase do Reels original")
+        self.rb_copy = QRadioButton("Identificar e reescrever frase do vídeo")
         self.rb_write = QRadioButton("Escrever frase nova")
         self.rb_none = QRadioButton("Sem frase (só a foto)")
         for rb in (self.rb_copy, self.rb_write, self.rb_none):
@@ -919,7 +919,8 @@ class Main(QMainWindow):
         cb_lay.setContentsMargins(0, 4, 0, 0)
         cb_lay.setSpacing(6)
         box_btns = QHBoxLayout()
-        btn_auto_b = QPushButton("Detectar frase")
+        btn_auto_b = QPushButton("🔍 Identificar texto")
+        btn_auto_b.setToolTip("Detecta a área do texto original via OCR e reescreve na tela de forma editável.")
         btn_auto_b.clicked.connect(self.auto_boxes)
         btn_add_txt = QPushButton("+ Texto")
         btn_add_txt.setToolTip("Adiciona um novo bloco de texto editável que você pode arrastar no Resultado")
@@ -941,31 +942,27 @@ class Main(QMainWindow):
         self.img_btn.toggled.connect(self._toggle_fix_mode)
         cb_lay.addWidget(self.img_btn)
 
-        phrase_lbl = QLabel("Frase copiada — confira e corrija aqui:")
+        phrase_lbl = QLabel("Texto identificado — edite livremente:")
         phrase_lbl.setObjectName("muted")
         cb_lay.addWidget(phrase_lbl)
         self.phrase_edit = QTextEdit()
         self.phrase_edit.setAcceptRichText(False)
         self.phrase_edit.setFixedHeight(84)
         self.phrase_edit.setPlaceholderText(
-            "A frase lida do Reels aparece aqui. Corrija o que estiver errado "
-            "(emojis: Win + . ). Linha vazia separa frases em lugares diferentes."
+            "O texto lido do vídeo aparece aqui e é reescrito na tela (nunca recortado). "
+            "Edite livremente. Linha vazia separa blocos em lugares diferentes."
         )
         self.phrase_edit.textChanged.connect(self.on_setting)
         cb_lay.addWidget(self.phrase_edit)
 
         phrase_row = QHBoxLayout()
-        self.rewrite_cb = QCheckBox("Reescrever com este texto")
-        self.rewrite_cb.setChecked(True)
-        self.rewrite_cb.setToolTip(
-            "Ligado: a frase acima é escrita de novo na foto nova, no mesmo lugar, tamanho e estilo.\n"
-            "Desligado: recorta as letras do quadro original (sem poder editar)."
-        )
-        self.rewrite_cb.toggled.connect(self.on_setting)
-        btn_reread = QPushButton("Ler de novo")
-        btn_reread.setToolTip("Lê a frase de novo nas caixas marcadas (depois de mudar as caixas).")
+        self.btn_ai_rewrite = QPushButton("✨ Reescrever IA")
+        self.btn_ai_rewrite.setToolTip("Reescreve o texto identificado com IA (sem leetspeak), mantendo gancho e emojis.")
+        self.btn_ai_rewrite.clicked.connect(self.ai_rewrite_phrase)
+        btn_reread = QPushButton("Ler OCR")
+        btn_reread.setToolTip("Relê o texto nas caixas marcadas do vídeo original.")
         btn_reread.clicked.connect(self.reread_phrase)
-        phrase_row.addWidget(self.rewrite_cb, 1)
+        phrase_row.addWidget(self.btn_ai_rewrite, 1)
         phrase_row.addWidget(emoji_button(self.phrase_edit, self))
         phrase_row.addWidget(btn_reread)
         cb_lay.addLayout(phrase_row)
@@ -978,11 +975,11 @@ class Main(QMainWindow):
             1.00,
             step=0.02,
             fmt="{:.0%}",
-            tooltip="Reduz ou aumenta o tamanho da frase reescrita no resultado (100% = tamanho original).",
+            tooltip="Reduz ou aumenta o tamanho do texto reescrito no resultado (100% = tamanho detectado).",
         )
         self.phrase_scale.s.valueChanged.connect(self.on_setting)
         self.btn_scale_reset = QPushButton("100%")
-        self.btn_scale_reset.setToolTip("Voltar ao tamanho original da frase")
+        self.btn_scale_reset.setToolTip("Voltar ao tamanho detectado")
         self.btn_scale_reset.setFixedWidth(56)
         self.btn_scale_reset.clicked.connect(lambda: self.phrase_scale.setValue(1.0))
         scale_row.addWidget(self.phrase_scale, 1)
@@ -990,26 +987,24 @@ class Main(QMainWindow):
         cb_lay.addLayout(scale_row)
 
         color_row = QHBoxLayout()
-        self.key_btn = QPushButton("Cor das letras")
+        self.key_btn = QPushButton("Cor do texto")
         self.key_btn.clicked.connect(self.pick_key_color)
         btn_dropper = QPushButton("Conta-gotas")
+        btn_dropper.setToolTip("Puxa a cor de qualquer pixel do vídeo original para o texto reescrito.")
         btn_dropper.clicked.connect(self.start_dropper)
         color_row.addWidget(self.key_btn, 1)
         color_row.addWidget(btn_dropper)
         cb_lay.addLayout(color_row)
 
-        self.tol = SliderRow("Tolerância da cor", 10, 120, 60, step=1)
-        self.tol.s.valueChanged.connect(self.on_setting)
-        cb_lay.addWidget(self.tol)
-
-        self.outline = QCheckBox("Preservar contorno/sombra escura")
-        self.outline.setChecked(True)
-        self.outline.toggled.connect(self.on_setting)
-        cb_lay.addWidget(self.outline)
-
-        self.boxed = QCheckBox("Copiar retângulo inteiro (fundo da frase)")
-        self.boxed.toggled.connect(lambda v: (setattr(self.view_orig, "whole_mode", v), self.on_setting()))
-        cb_lay.addWidget(self.boxed)
+        style_row = QHBoxLayout()
+        style_row.addWidget(QLabel("Estilo do texto:"))
+        self.copy_style_combo = QComboBox()
+        self.copy_style_combo.addItem("Contorno preto", "outline")
+        self.copy_style_combo.addItem("Sombra", "shadow")
+        self.copy_style_combo.addItem("Fundo em pílula", "box")
+        self.copy_style_combo.currentIndexChanged.connect(self.on_setting)
+        style_row.addWidget(self.copy_style_combo, 1)
+        cb_lay.addLayout(style_row)
         t_lay.addWidget(self.copy_box)
 
         self.write_box = QWidget()
@@ -2157,13 +2152,11 @@ class Main(QMainWindow):
 
             self.view_orig.boxes = list(t.boxes)
             self._show_phrase(t)
-            self.rewrite_cb.setChecked(t.rewrite)
+            t.rewrite = True
             self.phrase_scale.setValue(getattr(t, "font_scale", 1.0))
-            self.view_orig.whole_mode = t.boxed
-            self.key_btn.setStyleSheet(color_button_style(t.key_color))
-            self.tol.setValue(t.tolerance)
-            self.outline.setChecked(t.outline != "off")
-            self.boxed.setChecked(t.boxed)
+            self.view_orig.whole_mode = False
+            self.key_btn.setStyleSheet(color_button_style(t.color or t.key_color))
+            self.copy_style_combo.setCurrentIndex(max(0, self.copy_style_combo.findData(t.style or "outline")))
 
             if self.text_edit.toPlainText() != t.text:
                 self.text_edit.setPlainText(t.text)
@@ -2211,9 +2204,8 @@ class Main(QMainWindow):
     def _sync_mode_boxes(self) -> None:
         self.copy_box.setVisible(self.rb_copy.isChecked())
         self.write_box.setVisible(self.rb_write.isChecked())
-        rew = self.rewrite_cb.isChecked()
-        self.phrase_scale.setEnabled(rew)
-        self.btn_scale_reset.setEnabled(rew)
+        self.phrase_scale.setEnabled(True)
+        self.btn_scale_reset.setEnabled(True)
 
     def _sync_play_audio(self, t: float, *, play_now: bool) -> None:
         if self._media_player is None or self.cur is None or not self.cur.ready:
@@ -2409,16 +2401,18 @@ class Main(QMainWindow):
 
         t = j.text
         t.mode = "copy" if self.rb_copy.isChecked() else ("write" if self.rb_write.isChecked() else "none")
-        t.tolerance = int(self.tol.value())
-        t.outline = "on" if self.outline.isChecked() else "off"
-        t.boxed = self.boxed.isChecked()
-        t.rewrite = self.rewrite_cb.isChecked()
+        t.rewrite = True
+        t.boxed = False
         t.font_scale = round(self.phrase_scale.value(), 2)
         t.phrase = self.phrase_edit.toPlainText()
         t.text = self.text_edit.toPlainText()
         t.font_size = int(self.font_size.value())
         t.pos_y = self.text_y.value()
-        t.style = self.style_combo.currentData() or "outline"
+        if t.mode == "copy":
+            t.style = self.copy_style_combo.currentData() or "outline"
+        else:
+            t.style = self.style_combo.currentData() or "outline"
+        t.outline = "off" if t.style == "shadow" else "on"
         t.boxes = list(self.view_orig.boxes)
         self._mark_dirty()
         self.view_orig.update()
@@ -2427,12 +2421,11 @@ class Main(QMainWindow):
     def on_boxes_changed(self) -> None:
         if self.cur is None:
             return
-        before_imgs = [b for b in self.cur.job.text.boxes if core.is_fix_box(b)]
+        before_boxes = list(self.cur.job.text.boxes)
         self.cur.job.text.boxes = list(self.view_orig.boxes)
         self.cur.hints = list(self.view_orig.hints)
         self.cur.status = self._box_status(self.cur)
-        after_imgs = [b for b in self.cur.job.text.boxes if core.is_fix_box(b)]
-        if before_imgs != after_imgs and self.cur.job.text.mode == "copy":
+        if before_boxes != self.cur.job.text.boxes and self.cur.job.text.mode == "copy":
             self._reread_quiet()
         self._mark_dirty()
         self.refresh_reel_row(self.cur)
@@ -2460,7 +2453,7 @@ class Main(QMainWindow):
 
     @staticmethod
     def _box_status(item: ReelItem) -> str:
-        if not item.job.text.boxes:
+        if not item.job.text.boxes and not item.job.text.phrase.strip():
             return "marque a frase"
         return "pronto"
 
@@ -2475,10 +2468,11 @@ class Main(QMainWindow):
             self.phrase_edit.blockSignals(False)
 
     def _reread_quiet(self) -> None:
-        """Relê a frase sem apagar o que o usuário já editou (ex.: depois de marcar uma imagem)."""
-        if self.cur is None or not self.cur.job.cut:
+        """Relê a frase nas caixas atuais sem sobrescrever edições manuais do usuário."""
+        if self.cur is None:
             return
-        frame = core.read_frame(self.cur.job.reel, self.cur.job.cut * 0.75)
+        t_pos = min(self._current_time(), self.cur.job.cut * 0.75) if self.cur.job.cut else self._current_time()
+        frame = core.read_frame(self.cur.job.reel, t_pos)
         if frame is not None:
             _read_phrase_into(self.cur.job.text, frame)
             self._show_phrase(self.cur.job.text)
@@ -2496,6 +2490,53 @@ class Main(QMainWindow):
         if not self.cur.job.text.phrase.strip():
             self.status.setText("Não consegui ler a frase — digite ela na caixa de texto.")
         self.schedule_preview()
+
+    def ai_rewrite_phrase(self) -> None:
+        if self.cur is None:
+            return
+        txt = self.phrase_edit.toPlainText().strip()
+        if not txt:
+            self.reread_phrase()
+            txt = self.phrase_edit.toPlainText().strip()
+        if not txt:
+            self.status.setText("Nenhum texto identificado para reescrever com IA.")
+            return
+        import gemini_helper
+
+        target_item = self.cur
+        prof = getattr(self, "active_profile", None)
+        self.btn_ai_rewrite.setEnabled(False)
+        self.btn_ai_rewrite.setText("⏳ Reescrevendo…")
+
+        def _work() -> str:
+            return gemini_helper.rewrite_caption(txt, prof)
+
+        def _done(new_txt: str) -> None:
+            self.btn_ai_rewrite.setEnabled(True)
+            self.btn_ai_rewrite.setText("✨ Reescrever IA")
+            if new_txt and new_txt.strip():
+                target_item.job.text.phrase = new_txt.strip()
+                target_item.job.text.rewrite = True
+                if self.cur is target_item:
+                    self._show_phrase(target_item.job.text)
+                    self.schedule_preview()
+                self._mark_dirty()
+                self.status.setText("Frase reescrita com IA — edite livremente se quiser.")
+
+        def _err(err: str) -> None:
+            self.btn_ai_rewrite.setEnabled(True)
+            self.btn_ai_rewrite.setText("✨ Reescrever IA")
+            self.status.setText(f"Erro na reescrita IA: {err}")
+
+        if not hasattr(self, "_async_workers_list"):
+            self._async_workers_list: list = []
+        ui_common.run_async_worker(
+            self.pool,
+            self._async_workers_list,
+            _work,
+            on_done=_done,
+            on_error=_err,
+        )
 
     def clear_boxes(self) -> None:
         if self.cur is None:
@@ -2519,7 +2560,12 @@ class Main(QMainWindow):
     def on_color_picked(self, rgb: tuple[int, int, int]) -> None:
         if self.cur is None:
             return
-        self.cur.job.text.key_color = rgb
+        ts = self.cur.job.text
+        ts.key_color = rgb
+        ts.color = rgb
+        for lay in ts.layouts or []:
+            if isinstance(lay, dict):
+                lay["color"] = list(rgb)
         self.key_btn.setStyleSheet(color_button_style(rgb))
         self._mark_dirty()
         self.schedule_preview()
@@ -2527,7 +2573,8 @@ class Main(QMainWindow):
     def pick_key_color(self) -> None:
         if self.cur is None:
             return
-        c = QColorDialog.getColor(QColor(*self.cur.job.text.key_color), self, "Cor das letras")
+        cur_col = self.cur.job.text.color or self.cur.job.text.key_color
+        c = QColorDialog.getColor(QColor(*cur_col), self, "Cor do texto")
         if c.isValid():
             self.on_color_picked((c.red(), c.green(), c.blue()))
 
@@ -2694,12 +2741,7 @@ class Main(QMainWindow):
             self.rb_copy.setChecked(True)
             self.loading_ui = False
             self._sync_mode_boxes()
-        if not ts.rewrite:
-            ts.rewrite = True
-            self.loading_ui = True
-            self.rewrite_cb.setChecked(True)
-            self.loading_ui = False
-            self._sync_mode_boxes()
+        ts.rewrite = True
 
         blocks = [b for b in ts.phrase.strip("\n").split("\n\n") if b.strip()]
         while len(ts.layouts) < len(blocks):

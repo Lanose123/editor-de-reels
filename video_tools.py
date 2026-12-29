@@ -12,7 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -25,6 +25,15 @@ class SceneSplitItem:
     video_path: str
     cut: float = 0.0
     duration: float = 0.0
+    caption: str = ""
+    caption_font_size: int = 54
+    caption_pos_y: float = 0.25
+    caption_style: str = "outline"
+    caption_color: tuple[int, int, int] = (255, 255, 255)
+    remove_original_text: bool = True
+    detected_text_boxes: list[tuple[int, int, int, int]] = field(default_factory=list)
+    ref_width: int = 1080
+    ref_height: int = 1920
     status: str = "Pendente"  # Pendente | Pronto | Erro
     out_second_path: str = ""
     out_first_path: str = ""
@@ -41,6 +50,14 @@ class SwapVideoItem:
     keep_ref_audio: bool = True
     duration_mode: str = "match_ref"  # "match_ref" | "model_full"
     caption: str = ""
+    caption_font_size: int = 54
+    caption_pos_y: float = 0.25
+    caption_style: str = "outline"    # "outline" | "shadow" | "box"
+    caption_color: tuple[int, int, int] = (255, 255, 255)
+    remove_original_text: bool = True
+    detected_text_boxes: list[tuple[int, int, int, int]] = field(default_factory=list)
+    ref_width: int = 1080
+    ref_height: int = 1920
     status: str = "Pendente"
     out_path: str = ""
     error: str = ""
@@ -76,6 +93,98 @@ def detect_scene_cut(video_path: str | Path) -> tuple[float, object]:
     return float(cut), info
 
 
+def detect_video_text(video_path: str | Path, sample_time: float = 0.5) -> dict:
+    """Identifica texto original no vídeo via OCR (sem recortar pixels) e retorna texto, caixas e estilo estimado."""
+    import core
+
+    p = Path(video_path)
+    if not p.exists():
+        raise FileNotFoundError(f"Vídeo não encontrado: {p}")
+    info = core.probe(p)
+    dur = max(0.1, float(info.duration or 1.0))
+    t = max(0.0, min(float(sample_time), max(0.0, dur - 0.05)))
+    frame = core.read_frame(p, t)
+    if frame is None:
+        return {
+            "text": "",
+            "boxes": [],
+            "pos_y": 0.25,
+            "font_size": 54,
+            "color": (255, 255, 255),
+            "width": int(info.width),
+            "height": int(info.height),
+        }
+
+    h, w = frame.shape[:2]
+    boxes = core.auto_text_boxes(frame)
+    ts = core.TextSettings(mode="copy", boxes=list(boxes), rewrite=True)
+    phrase, layouts = core.read_phrase(frame, ts)
+    clean_boxes = core.drop_wordless_boxes(boxes, layouts) if layouts else boxes
+
+    pos_y = 0.25
+    font_size = 54
+    color = (255, 255, 255)
+    if layouts:
+        first_lay = layouts[0]
+        top_px = float(first_lay.get("top", h * 0.25))
+        pos_y = round(max(0.05, min(0.90, top_px / max(1, h))), 3)
+        font_size = max(20, min(110, int(round(float(first_lay.get("size", 54))))))
+        raw_col = first_lay.get("color")
+        if raw_col and len(raw_col) >= 3:
+            color = (int(raw_col[0]), int(raw_col[1]), int(raw_col[2]))
+    elif clean_boxes:
+        y0 = min(int(b[1]) for b in clean_boxes if len(b) >= 4)
+        pos_y = round(max(0.05, min(0.90, y0 / max(1, h))), 3)
+
+    norm_boxes = [
+        (int(b[0]), int(b[1]), int(b[2]), int(b[3]))
+        for b in clean_boxes
+        if len(b) >= 4 and int(b[2]) > int(b[0]) + 4 and int(b[3]) > int(b[1]) + 4
+    ]
+    return {
+        "text": (phrase or "").strip(),
+        "boxes": norm_boxes,
+        "pos_y": pos_y,
+        "font_size": font_size,
+        "color": color,
+        "width": int(w),
+        "height": int(h),
+    }
+
+
+def build_delogo_chain_for_boxes(
+    boxes: list[tuple[int, int, int, int]] | None,
+    width: int,
+    height: int,
+    *,
+    margin: int = 2,
+) -> str:
+    """Constrói cadeia `delogo` segura com margem de 2px e guardrail text_heavy (>35%); retorna '' se vazio."""
+    if not boxes:
+        return ""
+    w_lim = max(16, int(width))
+    h_lim = max(16, int(height))
+    total_area = float(w_lim * h_lim)
+    covered = 0.0
+    parts: list[str] = []
+    for box in boxes:
+        if len(box) < 4:
+            continue
+        x0 = max(1, int(box[0]) - margin)
+        y0 = max(1, int(box[1]) - margin)
+        x1 = min(w_lim - 2, int(box[2]) + margin)
+        y1 = min(h_lim - 2, int(box[3]) + margin)
+        bw = x1 - x0
+        bh = y1 - y0
+        if bw < 6 or bh < 6:
+            continue
+        covered += float(bw * bh)
+        parts.append(f"delogo=x={x0}:y={y0}:w={bw}:h={bh}")
+    if not parts or (covered / max(1.0, total_area)) > 0.35:
+        return ""
+    return ",".join(parts)
+
+
 def build_fit_filter(width: int, height: int, fps: float, fit: str = "cover") -> str:
     """Filtro ffmpeg para ajustar qualquer vídeo de entrada ao quadro destino (ex.: 1080x1920)."""
     w = max(16, int(width) - (int(width) % 2))
@@ -107,11 +216,13 @@ def build_extract_scene_cmd(
     width: int | None = None,
     height: int | None = None,
     fps: float | None = None,
+    overlay_png: str | Path | None = None,
+    remove_boxes: list[tuple[int, int, int, int]] | None = None,
     anti_copy_plan=None,
     anti_copy_overlay_png: str | Path | None = None,
     anti_copy_cfg=None,
 ) -> list[str]:
-    """Monta comando ffmpeg com corte preciso de frame (re-encode limpo, ou passe único com Anti-Cópia)."""
+    """Monta comando ffmpeg com corte preciso de frame (re-encode limpo, remoção/texto editável e Anti-Cópia em passe único)."""
     if ffmpeg_bin is None or encode_args is None:
         import core
 
@@ -124,8 +235,33 @@ def build_extract_scene_cmd(
     if end is not None and float(end) > st + 0.05:
         dur_args = ["-t", f"{float(end) - st:.4f}"]
 
+    w = int(width or 1080)
+    h = int(height or 1920)
+    fps_val = float(fps or 30.0)
+    delogo_chain = build_delogo_chain_for_boxes(remove_boxes, w, h)
+
     if anti_copy_plan is None:
-        cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, *dur_args, "-map", "0:v:0"]
+        if not delogo_chain and overlay_png is None:
+            cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, *dur_args, "-map", "0:v:0"]
+            if keep_audio:
+                cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
+            else:
+                cmd += ["-an"]
+            cmd += [*encode_args, str(out_path)]
+            return cmd
+
+        fc_parts: list[str] = []
+        v_cur = "[0:v]"
+        if delogo_chain:
+            fc_parts.append(f"{v_cur}{delogo_chain}[v_delogo]")
+            v_cur = "[v_delogo]"
+        if overlay_png is not None:
+            inputs += ["-loop", "1", "-i", str(overlay_png)]
+            fc_parts.append(f"{v_cur}[1:v]overlay=0:0:shortest=1:format=auto,fps={fps_val:.3f},setsar=1,format=yuv420p[v_out]")
+        else:
+            fc_parts.append(f"{v_cur}fps={fps_val:.3f},setsar=1,format=yuv420p[v_out]")
+
+        cmd = [ffmpeg_bin, "-y", "-v", "error", *inputs, *dur_args, "-filter_complex", ";".join(fc_parts), "-map", "[v_out]", "-r", f"{fps_val:.3f}"]
         if keep_audio:
             cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
         else:
@@ -135,17 +271,26 @@ def build_extract_scene_cmd(
 
     import anti_copy
 
-    w = int(width or 1080)
-    h = int(height or 1920)
-    fps_val = float(fps or 30.0)
+    pre_parts: list[str] = []
+    v_in_ac = "[0:v]"
+    next_idx = 1
+    if delogo_chain:
+        pre_parts.append(f"{v_in_ac}{delogo_chain}[v_delogo]")
+        v_in_ac = "[v_delogo]"
+    if overlay_png is not None:
+        inputs += ["-loop", "1", "-i", str(overlay_png)]
+        pre_parts.append(f"{v_in_ac}[{next_idx}:v]overlay=0:0:shortest=1:format=auto[v_cap]")
+        v_in_ac = "[v_cap]"
+        next_idx += 1
+
     ov_idx: int | None = None
     if anti_copy_overlay_png is not None:
         inputs += ["-loop", "1", "-i", str(anti_copy_overlay_png)]
-        ov_idx = 1
+        ov_idx = next_idx
 
     use_audio = bool(keep_audio and anti_copy_plan.has_audio)
     ac_parts, v_out, a_out = anti_copy.append_anti_copy_filters(
-        "[0:v]",
+        v_in_ac,
         "[0:a]" if use_audio else None,
         anti_copy_plan,
         width=w,
@@ -159,7 +304,7 @@ def build_extract_scene_cmd(
     cmd = [
         ffmpeg_bin, "-y", "-v", "error",
         *inputs,
-        "-filter_complex", ";".join(ac_parts),
+        "-filter_complex", ";".join(pre_parts + ac_parts),
         "-map", v_out,
         "-r", f"{fps_val:.3f}",
     ]
@@ -184,12 +329,19 @@ def split_second_scene(
     export_first: bool = False,
     keep_audio: bool = True,
     clean: bool = True,
+    caption: str = "",
+    caption_font_size: int = 54,
+    caption_pos_y: float = 0.25,
+    caption_style: str = "outline",
+    caption_color: tuple[int, int, int] = (255, 255, 255),
+    remove_boxes: list[tuple[int, int, int, int]] | None = None,
     anti_copy_cfg=None,
     cancel_cb: Callable[[], bool] | None = None,
 ) -> tuple[Path, Path | None, float]:
     """Separa e exporta a 2ª cena (e opcionalmente a 1ª cena) de um vídeo de 2 tempos.
 
-    Quando `anti_copy_cfg` está habilitado, aplica os filtros Anti-Cópia em passe único.
+    Suporta remoção de texto original (`remove_boxes`), reescrita de legenda editável (`caption`)
+    e filtros Anti-Cópia em passe único.
     Retorna `(caminho_cena2, caminho_cena1_ou_None, cut_usado)`.
     """
     import core
@@ -223,6 +375,25 @@ def split_second_scene(
     clean_eff = bool(clean or (use_ac and getattr(anti_copy_cfg, "clean_metadata", True)))
     enc_args = core.encode_args(clean=clean_eff)
 
+    cap_tmp_dir: Path | None = None
+    cap_overlay_png: Path | None = None
+    if (caption or "").strip():
+        import cv2
+
+        ts = core.TextSettings(
+            mode="write",
+            text=caption.strip(),
+            font_size=max(16, int(caption_font_size or 54)),
+            pos_y=max(0.05, min(0.95, float(caption_pos_y or 0.25))),
+            style=str(caption_style or "outline"),
+            color=tuple(caption_color or (255, 255, 255))[:3],
+        )
+        layer = core.render_text_layer(info.width, info.height, ts)
+        if layer is not None:
+            cap_tmp_dir = Path(tempfile.mkdtemp(prefix="split_cap_"))
+            cap_overlay_png = cap_tmp_dir / "caption.png"
+            cv2.imwrite(str(cap_overlay_png), layer)
+
     def _render_slice(st: float, en: float | None, dst_p: Path, label: str) -> None:
         if not use_ac:
             cmd = build_extract_scene_cmd(
@@ -234,6 +405,11 @@ def split_second_scene(
                 clean=clean_eff,
                 ffmpeg_bin=core.FFMPEG,
                 encode_args=enc_args,
+                width=info.width,
+                height=info.height,
+                fps=fps_safe,
+                overlay_png=cap_overlay_png,
+                remove_boxes=remove_boxes,
             )
             res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
             if res.returncode != 0 and hasattr(core, "is_hw_encoder") and core.is_hw_encoder(enc_args):
@@ -246,6 +422,11 @@ def split_second_scene(
                     clean=clean_eff,
                     ffmpeg_bin=core.FFMPEG,
                     encode_args=core.sw_encode_args(clean=clean_eff),
+                    width=info.width,
+                    height=info.height,
+                    fps=fps_safe,
+                    overlay_png=cap_overlay_png,
+                    remove_boxes=remove_boxes,
                 )
                 res = subprocess.run(cmd_sw, capture_output=True, text=True, encoding="utf-8", errors="ignore", creationflags=NO_WINDOW)
             if res.returncode != 0:
@@ -259,6 +440,7 @@ def split_second_scene(
         slice_dur = max(0.2, (float(en) - st) if en is not None else (dur - st))
         ac_eff = anti_copy.AntiCopyConfig.from_dict(anti_copy_cfg.to_dict())
         ac_eff.enabled = True
+        ac_eff.has_sensitive_text = bool(anti_copy_cfg.has_sensitive_text) or bool((caption or "").strip())
         ac_eff.seed = anti_copy_cfg.seed
 
         tmp_dir = Path(tempfile.mkdtemp(prefix="split_ac_"))
@@ -295,6 +477,8 @@ def split_second_scene(
                     width=info.width,
                     height=info.height,
                     fps=fps_safe,
+                    overlay_png=cap_overlay_png,
+                    remove_boxes=remove_boxes,
                     anti_copy_plan=plan,
                     anti_copy_overlay_png=ac_ov,
                     anti_copy_cfg=ac_eff,
@@ -317,12 +501,16 @@ def split_second_scene(
                     pass
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    _render_slice(cut_val, None, out_second, "2ª cena")
+    try:
+        _render_slice(cut_val, None, out_second, "2ª cena")
 
-    if out_first is not None:
-        if cancel_cb and cancel_cb():
-            raise core.Cancelled()
-        _render_slice(0.0, cut_val, out_first, "1ª cena")
+        if out_first is not None:
+            if cancel_cb and cancel_cb():
+                raise core.Cancelled()
+            _render_slice(0.0, cut_val, out_first, "1ª cena")
+    finally:
+        if cap_tmp_dir is not None:
+            shutil.rmtree(cap_tmp_dir, ignore_errors=True)
 
     return out_second, out_first, cut_val
 
@@ -348,6 +536,11 @@ def split_scenes_batch(
         if cancel_cb and cancel_cb():
             break
         try:
+            rem_boxes = (
+                list(getattr(item, "detected_text_boxes", []) or [])
+                if getattr(item, "remove_original_text", True)
+                else None
+            )
             p2, p1, used_cut = split_second_scene(
                 item.video_path,
                 out_dir,
@@ -355,6 +548,12 @@ def split_scenes_batch(
                 export_first=export_first,
                 keep_audio=keep_audio,
                 clean=clean,
+                caption=str(getattr(item, "caption", "") or ""),
+                caption_font_size=int(getattr(item, "caption_font_size", 54) or 54),
+                caption_pos_y=float(getattr(item, "caption_pos_y", 0.25) or 0.25),
+                caption_style=str(getattr(item, "caption_style", "outline") or "outline"),
+                caption_color=tuple(getattr(item, "caption_color", (255, 255, 255)) or (255, 255, 255))[:3],
+                remove_boxes=rem_boxes,
                 anti_copy_cfg=anti_copy_cfg,
                 cancel_cb=cancel_cb,
             )
@@ -394,6 +593,7 @@ def build_swap_video_cmd(
     ref_has_audio: bool = True,
     duration_mode: str = "match_ref",
     overlay_png: str | Path | None = None,
+    remove_boxes: list[tuple[int, int, int, int]] | None = None,
     clean: bool = True,
     ffmpeg_bin: str | None = None,
     encode_args: list[str] | None = None,
@@ -414,7 +614,12 @@ def build_swap_video_cmd(
     full_ref = cut_val >= dur_ref - 0.16
 
     fit_f = build_fit_filter(width, height, fps, fit=fit)
-    ref_norm = f"scale={width}:{height},fps={fps:.3f},setsar=1,format=yuv420p"
+    delogo_chain = build_delogo_chain_for_boxes(remove_boxes, width, height)
+    ref_norm = (
+        f"scale={width}:{height},{delogo_chain},fps={fps:.3f},setsar=1,format=yuv420p"
+        if delogo_chain
+        else f"scale={width}:{height},fps={fps:.3f},setsar=1,format=yuv420p"
+    )
 
     # Decide se precisa fazer loop no vídeo da modelo para cobrir o trecho substituído
     if part == "first":
@@ -543,11 +748,24 @@ def render_swap_video(
         if (item.caption or "").strip():
             import cv2
 
-            ts = core.TextSettings(mode="write", text=item.caption.strip())
+            ts = core.TextSettings(
+                mode="write",
+                text=item.caption.strip(),
+                font_size=max(16, int(getattr(item, "caption_font_size", 54) or 54)),
+                pos_y=max(0.05, min(0.95, float(getattr(item, "caption_pos_y", 0.25) or 0.25))),
+                style=str(getattr(item, "caption_style", "outline") or "outline"),
+                color=tuple(getattr(item, "caption_color", (255, 255, 255)) or (255, 255, 255))[:3],
+            )
             layer = core.render_text_layer(ref_info.width, ref_info.height, ts)
             if layer is not None:
                 overlay_png = tmp_dir / "caption.png"
                 cv2.imwrite(str(overlay_png), layer)
+
+        rem_boxes = (
+            list(getattr(item, "detected_text_boxes", []) or [])
+            if getattr(item, "remove_original_text", True)
+            else None
+        )
 
         if progress_cb:
             progress_cb(0.25)
@@ -573,6 +791,7 @@ def render_swap_video(
                 ref_has_audio=ref_info.has_audio,
                 duration_mode=item.duration_mode,
                 overlay_png=overlay_png,
+                remove_boxes=rem_boxes,
                 clean=clean_eff,
                 ffmpeg_bin=core.FFMPEG,
                 encode_args=enc_args,
@@ -597,6 +816,7 @@ def render_swap_video(
                     ref_has_audio=ref_info.has_audio,
                     duration_mode=item.duration_mode,
                     overlay_png=overlay_png,
+                    remove_boxes=rem_boxes,
                     clean=clean_eff,
                     ffmpeg_bin=core.FFMPEG,
                     encode_args=core.sw_encode_args(clean=clean_eff),
@@ -676,6 +896,7 @@ def render_swap_video(
                             ref_has_audio=ref_info.has_audio,
                             duration_mode=item.duration_mode,
                             overlay_png=overlay_png,
+                            remove_boxes=rem_boxes,
                             clean=clean_eff,
                             ffmpeg_bin=core.FFMPEG,
                             encode_args=cur_enc,

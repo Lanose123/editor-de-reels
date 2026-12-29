@@ -4,9 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThreadPool, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
@@ -19,8 +21,11 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
+    QSpinBox,
     QSplitter,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -181,14 +186,18 @@ class SceneSplitterPage(QWidget):
         split.addWidget(center)
 
         # ==========================================================
-        # DIREITA: Opções de exportação e log
+        # DIREITA: Opções de separação, texto editável e exportação
         # ==========================================================
+        self._caption_cache: tuple[tuple, object] | None = None
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setMinimumWidth(265)
+        right_scroll.setStyleSheet("QScrollArea { background: #161922; border: none; }")
         right = QFrame()
-        right.setMinimumWidth(250)
         right.setStyleSheet("QFrame { background: #161922; border: none; }")
         rl = QVBoxLayout(right)
         rl.setContentsMargins(12, 12, 12, 12)
-        rl.setSpacing(10)
+        rl.setSpacing(8)
 
         sec = QLabel("Opções de Separação")
         sec.setStyleSheet("font-weight: 700; font-size: 9.8pt; color: #F1F5F9;")
@@ -206,6 +215,62 @@ class SceneSplitterPage(QWidget):
         self.cb_clean_meta = QCheckBox("Limpar metadados (EXIF/encoder)")
         self.cb_clean_meta.setChecked(True)
         rl.addWidget(self.cb_clean_meta)
+
+        # ---- Bloco de Texto Identificado & Reescrito ----
+        rl.addWidget(QLabel("Texto na tela (identificado e editável):"))
+        txt_acts = QHBoxLayout()
+        self.btn_detect_text = QPushButton("🔍 Identificar OCR")
+        self.btn_detect_text.setToolTip("Lê o texto da cena atual via OCR para reescrever editável na tela (nunca recorta pixels).")
+        self.btn_detect_text.clicked.connect(self._detect_current_text)
+        self.btn_ai_rewrite = QPushButton("✨ Reescrever IA")
+        self.btn_ai_rewrite.setToolTip("Reescreve o texto com IA (sem leetspeak), preservando gancho e emojis.")
+        self.btn_ai_rewrite.clicked.connect(self._ai_rewrite_current_caption)
+        txt_acts.addWidget(self.btn_detect_text, 1)
+        txt_acts.addWidget(self.btn_ai_rewrite, 1)
+        rl.addLayout(txt_acts)
+
+        self.cap_edit = QTextEdit()
+        self.cap_edit.setMaximumHeight(72)
+        self.cap_edit.setPlaceholderText("Clique em 'Identificar OCR' ou digite o texto para reescrever na cena…")
+        self.cap_edit.textChanged.connect(self._on_text_edited)
+        rl.addWidget(self.cap_edit)
+
+        self.cb_remove_orig_text = QCheckBox("Apagar texto original da cena (delogo)")
+        self.cb_remove_orig_text.setChecked(True)
+        self.cb_remove_orig_text.toggled.connect(self._on_text_edited)
+        rl.addWidget(self.cb_remove_orig_text)
+
+        txt_row1 = QHBoxLayout()
+        txt_row1.addWidget(QLabel("Tam:"))
+        self.cap_size_spin = QSpinBox()
+        self.cap_size_spin.setRange(20, 110)
+        self.cap_size_spin.setValue(54)
+        self.cap_size_spin.setSuffix(" px")
+        self.cap_size_spin.valueChanged.connect(self._on_text_edited)
+        txt_row1.addWidget(self.cap_size_spin)
+        txt_row1.addWidget(QLabel("Pos Y:"))
+        self.cap_posy_spin = QDoubleSpinBox()
+        self.cap_posy_spin.setRange(0.05, 0.92)
+        self.cap_posy_spin.setSingleStep(0.03)
+        self.cap_posy_spin.setDecimals(2)
+        self.cap_posy_spin.setValue(0.25)
+        self.cap_posy_spin.valueChanged.connect(self._on_text_edited)
+        txt_row1.addWidget(self.cap_posy_spin)
+        rl.addLayout(txt_row1)
+
+        txt_row2 = QHBoxLayout()
+        self.cap_style_combo = QComboBox()
+        self.cap_style_combo.addItem("Contorno preto", "outline")
+        self.cap_style_combo.addItem("Sombra", "shadow")
+        self.cap_style_combo.addItem("Fundo em pílula", "box")
+        self.cap_style_combo.currentIndexChanged.connect(self._on_text_edited)
+        self.btn_cap_color = QPushButton("Cor")
+        self.btn_cap_color.setFixedWidth(68)
+        self.btn_cap_color.setStyleSheet(ui_common.color_button_style((255, 255, 255)))
+        self.btn_cap_color.clicked.connect(self._pick_caption_color)
+        txt_row2.addWidget(self.cap_style_combo, 1)
+        txt_row2.addWidget(self.btn_cap_color)
+        rl.addLayout(txt_row2)
 
         rl.addWidget(QLabel("Pasta de saída:"))
         out_row = QHBoxLayout()
@@ -239,12 +304,14 @@ class SceneSplitterPage(QWidget):
         rl.addWidget(QLabel("Log:"))
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(88)
         self.log_view.setMaximumBlockCount(200)
         self.log_view.setStyleSheet("font-family: monospace; font-size: 8.3pt; background: #0B0D12;")
         rl.addWidget(self.log_view, 1)
 
-        split.addWidget(right)
-        split.setSizes([270, 560, 270])
+        right_scroll.setWidget(right)
+        split.addWidget(right_scroll)
+        split.setSizes([260, 540, 300])
 
     @staticmethod
     def _make_preview_box(title: str) -> tuple[QFrame, QLabel]:
@@ -421,8 +488,156 @@ class SceneSplitterPage(QWidget):
             self.cut_slider.setRange(0, int(round(dur * 100)))
             self.cut_slider.setValue(int(round(max(0.0, min(it.cut, dur)) * 100)))
             self.dur_lbl.setText(f"Duração: {dur:.2f}s (2ª cena: {max(0.0, dur - it.cut):.2f}s)")
+            self.cap_edit.setPlainText(it.caption)
+            self.cb_remove_orig_text.setChecked(bool(it.remove_original_text))
+            self.cap_size_spin.setValue(max(20, min(110, int(it.caption_font_size))))
+            self.cap_posy_spin.setValue(max(0.05, min(0.92, float(it.caption_pos_y))))
+            self.cap_style_combo.setCurrentIndex(max(0, self.cap_style_combo.findData(it.caption_style or "outline")))
+            self.btn_cap_color.setStyleSheet(ui_common.color_button_style(tuple(it.caption_color)[:3]))
         finally:
             self._syncing_cut = False
+
+    def _on_text_edited(self) -> None:
+        if self._syncing_cut or not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        it.caption = self.cap_edit.toPlainText()
+        it.remove_original_text = self.cb_remove_orig_text.isChecked()
+        it.caption_font_size = int(self.cap_size_spin.value())
+        it.caption_pos_y = float(self.cap_posy_spin.value())
+        it.caption_style = self.cap_style_combo.currentData() or "outline"
+        self._preview_timer.start()
+
+    def _pick_caption_color(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        it = self.items[self.current_idx]
+        c = QColorDialog.getColor(QColor(*it.caption_color), self, "Cor do texto")
+        if c.isValid():
+            rgb = (c.red(), c.green(), c.blue())
+            it.caption_color = rgb
+            self.btn_cap_color.setStyleSheet(ui_common.color_button_style(rgb))
+            self._preview_timer.start()
+
+    def _detect_current_text(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        row = self.current_idx
+        it = self.items[row]
+        t_sample = max(0.0, float(self.player_bar.current_time))
+        self.btn_detect_text.setEnabled(False)
+        self.btn_detect_text.setText("⏳ Lendo OCR…")
+
+        def _work():
+            return video_tools.detect_video_text(it.video_path, sample_time=t_sample)
+
+        def _done(res: dict) -> None:
+            self.btn_detect_text.setEnabled(True)
+            self.btn_detect_text.setText("🔍 Identificar OCR")
+            txt = str(res.get("text", "") or "").strip()
+            boxes = list(res.get("boxes", []) or [])
+            it.detected_text_boxes = boxes
+            it.ref_width = int(res.get("width", it.ref_width) or it.ref_width)
+            it.ref_height = int(res.get("height", it.ref_height) or it.ref_height)
+            if txt:
+                it.caption = txt
+                it.caption_pos_y = float(res.get("pos_y", it.caption_pos_y))
+                it.caption_font_size = int(res.get("font_size", it.caption_font_size))
+                col = res.get("color")
+                if col and len(col) >= 3:
+                    it.caption_color = (int(col[0]), int(col[1]), int(col[2]))
+                self._log(f"OCR identificou texto ({len(boxes)} caixa(s)): {txt[:60]}")
+            else:
+                self._log("Nenhum texto encontrado no quadro atual — ajuste o player ou digite manualmente.")
+            if self.current_idx == row:
+                self._sync_cut_controls(it)
+                self._preview_timer.start()
+
+        def _err(err: str) -> None:
+            self.btn_detect_text.setEnabled(True)
+            self.btn_detect_text.setText("🔍 Identificar OCR")
+            self._log(f"Falha no OCR: {err}")
+
+        self._run_async(_work, _done, _err)
+
+    def _ai_rewrite_current_caption(self) -> None:
+        if not (0 <= self.current_idx < len(self.items)):
+            return
+        row = self.current_idx
+        it = self.items[row]
+        txt = (self.cap_edit.toPlainText() or "").strip()
+        if not txt:
+            self._log("Digite ou identifique um texto com OCR antes de reescrever com IA.")
+            return
+        import gemini_helper
+
+        self.btn_ai_rewrite.setEnabled(False)
+        self.btn_ai_rewrite.setText("⏳ Reescrevendo…")
+
+        def _work() -> str:
+            return gemini_helper.rewrite_caption(txt, self.profile)
+
+        def _done(new_txt: str) -> None:
+            self.btn_ai_rewrite.setEnabled(True)
+            self.btn_ai_rewrite.setText("✨ Reescrever IA")
+            if new_txt and new_txt.strip():
+                it.caption = new_txt.strip()
+                if self.current_idx == row:
+                    self._sync_cut_controls(it)
+                    self._preview_timer.start()
+                self._log("Texto reescrito com IA (editável).")
+
+        def _err(err: str) -> None:
+            self.btn_ai_rewrite.setEnabled(True)
+            self.btn_ai_rewrite.setText("✨ Reescrever IA")
+            self._log(f"Erro na reescrita IA: {err}")
+
+        self._run_async(_work, _done, _err)
+
+    def _get_caption_layer(self, it: video_tools.SceneSplitItem, w: int, h: int):
+        cap = (it.caption or "").strip()
+        if not cap:
+            return None
+        scale_f = float(w) / max(360.0, float(it.ref_width or w))
+        scaled_sz = max(16, int(round(int(it.caption_font_size) * scale_f)))
+        col = tuple(it.caption_color)[:3]
+        key = (w, h, cap, scaled_sz, round(float(it.caption_pos_y), 3), str(it.caption_style), col)
+        if self._caption_cache is not None and self._caption_cache[0] == key:
+            return self._caption_cache[1]
+        ts = core.TextSettings(
+            mode="write",
+            text=cap,
+            font_size=scaled_sz,
+            pos_y=float(it.caption_pos_y),
+            style=str(it.caption_style or "outline"),
+            color=col,
+        )
+        layer = core.render_text_layer(w, h, ts)
+        self._caption_cache = (key, layer)
+        return layer
+
+    @staticmethod
+    def _blur_boxes_preview(bgr, boxes: list[tuple[int, int, int, int]], ref_w: int, ref_h: int):
+        if bgr is None or not boxes:
+            return bgr
+        import cv2
+
+        h, w = bgr.shape[:2]
+        sx = float(w) / max(1.0, float(ref_w or w))
+        sy = float(h) / max(1.0, float(ref_h or h))
+        out = bgr.copy()
+        for box in boxes:
+            if len(box) < 4:
+                continue
+            x0 = max(0, int(round(box[0] * sx)) - 2)
+            y0 = max(0, int(round(box[1] * sy)) - 2)
+            x1 = min(w, int(round(box[2] * sx)) + 2)
+            y1 = min(h, int(round(box[3] * sy)) + 2)
+            if x1 - x0 < 6 or y1 - y0 < 6:
+                continue
+            roi = out[y0:y1, x0:x1]
+            out[y0:y1, x0:x1] = cv2.GaussianBlur(roi, (21, 21), 0)
+        return out
 
     def _detect_single(self, row: int) -> None:
         if not (0 <= row < len(self.items)):
@@ -538,6 +753,14 @@ class SceneSplitterPage(QWidget):
         it = self.items[self.current_idx]
         bgr = self._video_reader.read_at(it.video_path, t)
         if bgr is not None:
+            if it.remove_original_text and it.detected_text_boxes:
+                bgr = self._blur_boxes_preview(bgr, it.detected_text_boxes, it.ref_width, it.ref_height)
+            cap = (it.caption or "").strip()
+            if cap:
+                bh, bw = bgr.shape[:2]
+                layer = self._get_caption_layer(it, bw, bh)
+                if layer is not None:
+                    bgr = core.apply_layer(bgr, layer)
             ac_cfg = self.anti_copy_ctrl.get_config()
             if ac_cfg.enabled:
                 dur = max(0.5, float(it.duration or 5.0))
@@ -549,7 +772,7 @@ class SceneSplitterPage(QWidget):
                     duration=rel_dur,
                     current_t=max(0.0, float(t) - base),
                     frame_idx=self.player_bar.frame_index,
-                    has_sensitive_text=False,
+                    has_sensitive_text=bool(cap),
                 )
         self._set_box_bgr(self.lbl_after[1], bgr, f"Frame indisponível ({t:.2f}s)")
 

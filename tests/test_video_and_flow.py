@@ -135,6 +135,25 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
         self.assertIn("-ss", cmd_ext)
         self.assertIn("3.2000", cmd_ext)
         self.assertIn("0:a:0?", cmd_ext)
+        self.assertNotIn("-filter_complex", cmd_ext)
+
+        cmd_ext_txt = video_tools.build_extract_scene_cmd(
+            "in.mp4",
+            start=2.5,
+            end=None,
+            out_path="out_cena2_txt.mp4",
+            keep_audio=True,
+            width=1080,
+            height=1920,
+            fps=30.0,
+            overlay_png="cap.png",
+            remove_boxes=[(100, 300, 900, 440)],
+            ffmpeg_bin="ffmpeg",
+            encode_args=["-c:v", "libx264"],
+        )
+        fc_ext = cmd_ext_txt[cmd_ext_txt.index("-filter_complex") + 1]
+        self.assertIn("delogo=x=98:y=298:w=804:h=144", fc_ext)
+        self.assertIn("overlay=0:0:shortest=1:format=auto", fc_ext)
 
         cmd_swap_1 = video_tools.build_swap_video_cmd(
             "ref.mp4",
@@ -175,6 +194,28 @@ class TestEtapa1VideoAndFlow(unittest.TestCase):
         fc2 = cmd_swap_2[cmd_swap_2.index("-filter_complex") + 1]
         self.assertIn("[v_keep][v_new]concat=n=2:v=1:a=0[base]", fc2)
         self.assertIn("pad=1080:1920", fc2)
+        self.assertNotIn("delogo=", fc2)
+
+        # Delogo em cena mantida quando há caixas detectadas (com guardrail >35% e zero delogo quando vazio)
+        self.assertEqual(video_tools.build_delogo_chain_for_boxes([], 1080, 1920), "")
+        self.assertEqual(video_tools.build_delogo_chain_for_boxes([(0, 0, 1080, 1200)], 1080, 1920), "")
+        cmd_swap_delogo = video_tools.build_swap_video_cmd(
+            "ref.mp4",
+            "model.mp4",
+            "out_delogo.mp4",
+            width=1080,
+            height=1920,
+            fps=30.0,
+            ref_duration=8.0,
+            model_duration=4.0,
+            cut=3.0,
+            replace_part="first",
+            remove_boxes=[(120, 420, 960, 560)],
+            ffmpeg_bin="ffmpeg",
+            encode_args=["-c:v", "libx264"],
+        )
+        fc_delogo = cmd_swap_delogo[cmd_swap_delogo.index("-filter_complex") + 1]
+        self.assertIn("delogo=x=118:y=418:w=844:h=144", fc_delogo)
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

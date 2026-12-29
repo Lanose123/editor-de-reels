@@ -1278,8 +1278,12 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
         font = _font(size)
         efont = _emoji_font(size)
         pool = [dict(it) for it in (lay.get("emoji_imgs") or [])]
-        r, g, b = (tuple(lay.get("color") or settings.key_color) + (255, 255, 255))[:3]
-        stroke = max(2, int(round(cap * 0.13))) if lay.get("outline") else 0
+        r, g, b = (tuple(lay.get("color") or settings.color or settings.key_color) + (255, 255, 255))[:3]
+        eff_style = str(getattr(settings, "style", "") or "").strip().lower()
+        if eff_style not in ("outline", "shadow", "box"):
+            eff_style = "outline" if (settings.outline == "on" or (settings.outline == "auto" and lay.get("outline"))) else "shadow"
+        use_box = eff_style == "box"
+        stroke = max(2, int(round(cap * 0.13))) if (eff_style == "outline" and settings.outline != "off") else 0
         lines = block.split("\n")
         orig_h = (len(lines) - 1) * orig_pitch + orig_cap
         total_h = (len(lines) - 1) * pitch + cap
@@ -1291,8 +1295,10 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
                 top = by0 + max(0.0, ((by1 - by0) - total_h) / 2.0)
         if top + total_h > h - 12:
             top = max(12.0, h - 12.0 - total_h)
+
+        line_data: list[tuple[list[tuple[str, bool]], list[float], float]] = []
+        max_line_w = 0.0
         for k, line in enumerate(lines):
-            base_y = top + cap + k * pitch
             segs = _segments(line)
             widths = []
             for seg, is_e in segs:
@@ -1300,6 +1306,20 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
                     widths.append(len(_emoji_clusters(seg)) * size * 1.15)
                 else:
                     widths.append(draw.textlength(seg, font=font))
+            lw = sum(widths)
+            max_line_w = max(max_line_w, lw)
+            line_data.append((segs, widths, top + cap + k * pitch))
+
+        if use_box and max_line_w > 0:
+            pad_x = max(14, int(round(cap * 0.42)))
+            pad_y = max(10, int(round(cap * 0.30)))
+            bx0 = max(4, int(round(lay["cx"] - max_line_w / 2.0 - pad_x)))
+            by0 = max(4, int(round(top - pad_y)))
+            bx1 = min(w - 4, int(round(lay["cx"] + max_line_w / 2.0 + pad_x)))
+            by1 = min(h - 4, int(round(top + total_h + pad_y)))
+            draw.rounded_rectangle((bx0, by0, bx1, by1), radius=max(10, int(round(cap * 0.35))), fill=(0, 0, 0, 185))
+
+        for segs, widths, base_y in line_data:
             x = lay["cx"] - sum(widths) / 2.0
             for (seg, is_e), sw in zip(segs, widths):
                 if is_e and (efont is not None or pool):
@@ -1308,6 +1328,8 @@ def render_rewrite_layer(w: int, h: int, settings: TextSettings) -> np.ndarray |
                     if stroke:
                         draw.text((x, base_y), seg, font=font, anchor="ls", fill=(r, g, b, 255),
                                   stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
+                    elif use_box:
+                        draw.text((x, base_y), seg, font=font, anchor="ls", fill=(r, g, b, 255))
                     else:
                         # sombra (estilo "clássico" do Reels): forte o bastante pra ler em fundo claro
                         off = max(2, int(round(cap * 0.08)))
@@ -1481,7 +1503,8 @@ def _draw_emoji(img: Image.Image, seg: str, efont, x: float, base_y: float, size
 
 
 def uses_rewrite(settings: TextSettings) -> bool:
-    return settings.mode == "copy" and settings.rewrite and bool(settings.phrase.strip())
+    """No modo 'copy', o texto identificado é sempre reescrito de forma editável (nunca recortado em pixels)."""
+    return settings.mode == "copy" and bool(settings.phrase.strip())
 
 
 def render_text_layer(w: int, h: int, settings: TextSettings) -> np.ndarray | None:
@@ -1541,7 +1564,7 @@ def _job_layer(info: "VideoInfo", ts: TextSettings) -> np.ndarray | None:
             "rewrite", info.width, info.height, ts.phrase,
             round(float(getattr(ts, "font_scale", 1.0)), 3),
             round(float(ts.pos_y), 4), ts.font_size, tuple(ts.color),
-            ts.outline, json.dumps(ts.layouts or [], sort_keys=True, default=str),
+            ts.outline, ts.style, json.dumps(ts.layouts or [], sort_keys=True, default=str),
         )
         if key not in _JOB_LAYER_CACHE:
             if len(_JOB_LAYER_CACHE) > 24:
@@ -1662,17 +1685,14 @@ def compose(
 
     if settings.mode == "copy":
         for box in settings.boxes:
-            if uses_rewrite(settings) and not is_fix_box(box):
-                continue  # a frase é reescrita; só as áreas de imagem são copiadas
+            if not is_fix_box(box):
+                continue  # texto é sempre identificado e reescrito via text_layer, nunca recortado em pixels
             clipped = _clip_box(box, w, h)
             if clipped is None:
                 continue
             x0, y0, x1, y1 = clipped
             roi = orig_frame_bgr[y0:y1, x0:x1]
-            if is_fix_box(box):
-                alpha_2d, fg = _fix_alpha(roi.shape[:2]), roi
-            else:
-                alpha_2d, fg = _box_alpha(roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h))
+            alpha_2d, fg = _fix_alpha(roi.shape[:2]), roi
             alpha = alpha_2d[:, :, None]
             _paste_box(out, fg, alpha, box, x0, y0, x1, y1, w, h)
     if text_layer is not None and (settings.mode == "write" or uses_rewrite(settings)):
@@ -1681,7 +1701,7 @@ def compose(
 
 
 class ComposeCache:
-    """Reaproveita a máscara da frase enquanto a área da frase não muda."""
+    """Reaproveita a máscara de áreas de imagem enquanto a região não muda."""
 
     def __init__(self) -> None:
         self.boxes: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # idx -> (roi, alpha)
@@ -1708,8 +1728,8 @@ class ComposeCache:
         h, w = out.shape[:2]
         if settings.mode == "copy":
             for idx, box in enumerate(settings.boxes):
-                if uses_rewrite(settings) and not is_fix_box(box):
-                    continue
+                if not is_fix_box(box):
+                    continue  # texto é sempre reescrito via text_layer, nunca recortado em pixels
                 clipped = _clip_box(box, w, h)
                 if clipped is None:
                     continue
@@ -1720,12 +1740,7 @@ class ComposeCache:
                 if cached is not None and self._same(cached[0], roi):
                     alpha = cached[1]
                 else:
-                    if is_fix_box(box):
-                        alpha_2d = _fix_alpha(roi.shape[:2])
-                    else:
-                        alpha_2d, _ = _box_alpha(
-                            roi, settings.key_color, settings.tolerance, with_outline, settings.boxed, (w, h)
-                        )
+                    alpha_2d = _fix_alpha(roi.shape[:2])
                     alpha = alpha_2d[:, :, None]
                     self.boxes[idx] = (roi.copy(), alpha)
                 _paste_box(out, fg, alpha, box, x0, y0, x1, y1, w, h)

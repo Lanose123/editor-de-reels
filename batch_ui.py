@@ -337,7 +337,13 @@ class BatchCreatePage(QWidget):
         b_proj_c = QPushButton("📥 Aplicar legendas em .reelsproj")
         b_proj_c.setToolTip("Importar legendas em lote para um .reelsproj preservando boxes, layouts e mídias")
         b_proj_c.clicked.connect(self._apply_captions_to_reelsproj)
+        self.btn_ocr_videos = QPushButton("🔍 Extrair textos de vídeos (OCR)")
+        self.btn_ocr_videos.setToolTip(
+            "Seleciona vídeos de referência, lê o texto original via OCR e adiciona como legendas editáveis (nunca recorta pixels)."
+        )
+        self.btn_ocr_videos.clicked.connect(self._extract_captions_from_videos_ocr)
         tc_l.addWidget(b_gem_c)
+        tc_l.addWidget(self.btn_ocr_videos)
         tc_l.addWidget(self.cap_list, 1)
         tc_l.addLayout(cb1)
         tc_l.addWidget(b_proj_c)
@@ -786,6 +792,50 @@ class BatchCreatePage(QWidget):
             self.captions.extend(caps)
             self._refresh_lists()
             self.fold_lbl.setText(f"✓ {len(caps)} legendas importadas de {Path(f).name}.")
+
+    def _extract_captions_from_videos_ocr(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Selecionar vídeos para extrair texto via OCR",
+            str(batch_create.RAIZ / "reels-a-serem-utilizados"),
+            "Vídeos (*.mp4 *.mov *.m4v *.webm *.mkv)",
+        )
+        if not files:
+            return
+        import video_tools
+
+        self.btn_ocr_videos.setEnabled(False)
+        self.btn_ocr_videos.setText("⏳ Extraindo OCR…")
+        self.fold_lbl.setText(f"Lendo texto via OCR de {len(files)} vídeo(s)…")
+
+        def _work() -> list[str]:
+            extracted: list[str] = []
+            for fpath in files:
+                try:
+                    res = video_tools.detect_video_text(fpath, sample_time=0.6)
+                    txt = str(res.get("text", "") or "").strip()
+                    if txt:
+                        extracted.append(txt)
+                except Exception:
+                    continue
+            return extracted
+
+        def _done(found: list[str]) -> None:
+            self.btn_ocr_videos.setEnabled(True)
+            self.btn_ocr_videos.setText("🔍 Extrair textos de vídeos (OCR)")
+            if found:
+                self.captions.extend(found)
+                self._refresh_lists()
+                self.fold_lbl.setText(f"✓ {len(found)} texto(s) extraído(s) via OCR prontos para edição/reescrita.")
+            else:
+                self.fold_lbl.setText("Nenhum texto detectado nos vídeos selecionados.")
+
+        def _err(err: str) -> None:
+            self.btn_ocr_videos.setEnabled(True)
+            self.btn_ocr_videos.setText("🔍 Extrair textos de vídeos (OCR)")
+            QMessageBox.warning(self, "Erro no OCR", err)
+
+        self._run_async(_work, _done, _err)
 
     def _export_captions(self) -> None:
         caps = list(self.captions)
