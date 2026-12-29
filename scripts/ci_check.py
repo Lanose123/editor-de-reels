@@ -106,6 +106,39 @@ def check_qt_slots(files: list[Path]) -> int:
     return errors
 
 
+def check_ui_common_attrs(files: list[Path]) -> int:
+    ui_path = RAIZ / "ui_common.py"
+    if not ui_path.exists():
+        return 0
+    ui_tree = ast.parse(ui_path.read_text(encoding="utf-8"), filename=str(ui_path))
+    exported: set[str] = set()
+    for node in ui_tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            exported.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    exported.add(t.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            exported.add(node.target.id)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                exported.add(alias.asname or alias.name)
+    errors = 0
+    for f in files:
+        if f == ui_path:
+            continue
+        tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+        for sub in ast.walk(tree):
+            if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == "ui_common":
+                if sub.attr not in exported:
+                    print(f"[FAIL ui_common] {f.relative_to(RAIZ)}:{sub.lineno} ui_common.{sub.attr} não existe")
+                    errors += 1
+    if errors == 0:
+        print("[OK ui_common] Todas as referências a ui_common.<attr> existem.")
+    return errors
+
+
 def run_unit_tests() -> int:
     cmd = [sys.executable, "-m", "unittest", *HEADLESS_TESTS, "-v"]
     res = subprocess.run(cmd, cwd=str(RAIZ))
@@ -117,6 +150,7 @@ def main() -> int:
     err = 0
     err += check_py_compile(files)
     err += check_qt_slots(files)
+    err += check_ui_common_attrs(files)
     if err > 0:
         return 1
     return run_unit_tests()

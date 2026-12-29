@@ -996,6 +996,14 @@ class RealtimePlayerBar(QFrame):
                 pass
 
 
+def color_button_style(rgb: tuple[int, int, int]) -> str:
+    """Estilo CSS para botão seletor de cor com contraste automático de texto."""
+    r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    fg = "#000" if lum > 150 else "#fff"
+    return f"background: rgb({r},{g},{b}); color: {fg}; border: 1px solid {BORDER}; font-weight: 700;"
+
+
 def set_status_badge(lbl: QLabel, text: str, kind: str = "neutral") -> None:
     """Atualiza texto e estilo semântico (`ok`, `warn`, `bad`, `neutral`) de um badge Qt."""
     lbl.setText(text)
