@@ -93,8 +93,10 @@ def sanitize_hook_phrase(text: str) -> str:
         out = out.replace(em, "")
     for bad, clean in _LEET_WORD_MAP.items():
         out = re.sub(re.escape(bad), clean, out, flags=re.IGNORECASE)
-    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.splitlines()]
-    return "\n".join(ln for ln in lines if ln).strip()
+    out = out.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.split("\n")]
+    joined = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", joined)
 
 
 def _rel(path: str, base: Path) -> str:

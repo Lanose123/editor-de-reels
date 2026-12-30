@@ -116,6 +116,24 @@ class TestEmojiAndTextOnlyRewrite(unittest.TestCase):
             self.assertNotIn("🐍", r0["text"]["phrase"])
             self.assertNotIn("👌🏻", r0["text"]["phrase"])
 
+    def test_paragraphs_preserved_across_sanitize_and_wrap(self) -> None:
+        from PIL import ImageFont
+        import projeto
+        from core import text_render
+
+        sample = "“Você liga se ele for mais novo?”\n\nLigo, cadê o numero?"
+        self.assertEqual(projeto.sanitize_hook_phrase(sample), sample)
+        self.assertEqual(gemini_helper._sanitize_clean_hook(sample), sample)
+
+        lines, _w, _fits = text_render.wrap_text_max_lines(
+            sample,
+            ImageFont.load_default(),
+            16,
+            max_width=800,
+            max_lines=3,
+        )
+        self.assertEqual(lines, ["“Você liga se ele for mais novo?”", "", "Ligo, cadê o numero?"])
+
 
 if __name__ == "__main__":
     unittest.main()

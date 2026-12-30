@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -150,8 +151,17 @@ def probe_audio_duration(path: str | Path) -> float:
         return 5.0
 
 
+def _normalize_linebreaks(text: str) -> str:
+    """Normaliza CRLF e marcadores literais de quebra (\\n ou /n) preservando parágrafos."""
+    s = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    s = re.sub(r"[ \t]*\\n[ \t]*", "\n", s)
+    s = re.sub(r"(?<!\w)[ \t]*/n(?=\s|$|[A-ZÀ-Úa-zà-ú0-9“\"'(])[ \t]*", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s
+
+
 def _clean_caption(text: str, sanitize: bool = True) -> str:
-    txt = str(text or "").strip()
+    txt = _normalize_linebreaks(text).strip()
     if not txt:
         return ""
     if sanitize and projeto.has_leetspeak_or_spam(txt):
@@ -209,7 +219,8 @@ def load_captions_file(path: str | Path, sanitize: bool = True) -> list[str]:
         return out
 
     if suf == ".csv":
-        rows = list(csv.reader(raw.splitlines()))
+        # StringIO com newline="" preserva quebras de linha e parágrafos dentro de células entre aspas
+        rows = list(csv.reader(io.StringIO(raw, newline="")))
         if not rows:
             return []
         col_idx = 0

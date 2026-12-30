@@ -229,34 +229,41 @@ def wrap_text_max_lines(
     Retorna `(linhas, largura_max_obtida, coube_sem_overflow)`.
     """
     draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    clean = " ".join((text or "").split())
-    if not clean:
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if not raw.strip():
         return [], 0.0, True
 
-    words = clean.split(" ")
     lines: list[str] = []
-    cur = ""
-    for w in words:
-        cand = f"{cur} {w}".strip() if cur else w
-        if measure_segment_line(cand, font, font_size, draw) <= max_width:
-            cur = cand
-        else:
-            if cur:
-                lines.append(cur)
-                cur = w
+    for para in raw.split("\n"):
+        clean_para = " ".join(para.split())
+        if not clean_para:
+            lines.append("")
+            continue
+        words = clean_para.split(" ")
+        cur = ""
+        for w in words:
+            cand = f"{cur} {w}".strip() if cur else w
+            if measure_segment_line(cand, font, font_size, draw) <= max_width:
+                cur = cand
             else:
-                lines.append(w)
-                cur = ""
-    if cur:
-        lines.append(cur)
+                if cur:
+                    lines.append(cur)
+                    cur = w
+                else:
+                    lines.append(w)
+                    cur = ""
+        if cur:
+            lines.append(cur)
 
-    fits = len(lines) <= max_lines
+    # Quando o texto tem parágrafos explícitos, permite respeitar o número de linhas do usuário
+    explicit_lines = len(raw.split("\n"))
+    eff_max_lines = max(max_lines, explicit_lines)
+    fits = len(lines) <= eff_max_lines
     if not fits:
-        # Compacta o excesso na última linha para aferir largura real
-        merged = lines[: max_lines - 1] + [" ".join(lines[max_lines - 1 :])]
+        merged = lines[: eff_max_lines - 1] + [" ".join(ln for ln in lines[eff_max_lines - 1 :] if ln)]
         lines = merged
 
-    max_w_used = max((measure_segment_line(ln, font, font_size, draw) for ln in lines), default=0.0)
+    max_w_used = max((measure_segment_line(ln, font, font_size, draw) for ln in lines if ln), default=0.0)
     fits = fits and (max_w_used <= max_width + 0.5)
     return lines, max_w_used, fits
 
