@@ -1128,7 +1128,9 @@ class Main(QMainWindow):
                 if pg is not None and hasattr(pg, "pause_playback"):
                     pg.pause_playback()
 
-    def _on_anticopy_changed(self, cfg) -> None:
+    def _on_anticopy_changed(self, cfg=None) -> None:
+        if cfg is None:
+            cfg = anti_copy_ui.get_store().get()
         ui_common.update_ac_live_badge(self.ac_live_badge, bool(getattr(cfg, "enabled", False)))
         if self.cur is not None and self.cur.ready:
             self._play_frame_idx += 1

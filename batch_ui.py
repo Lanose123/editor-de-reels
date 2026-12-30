@@ -1248,7 +1248,9 @@ class BatchCreatePage(QWidget):
         if not self._preview_timer.isActive():
             self._preview_timer.start()
 
-    def _on_anticopy_changed(self, cfg) -> None:
+    def _on_anticopy_changed(self, cfg=None) -> None:
+        if cfg is None:
+            cfg = anti_copy_ui.get_store().get()
         ui_common.update_ac_live_badge(self.ac_live_badge, bool(getattr(cfg, "enabled", False)))
         self._play_frame_idx += 1
         self._render_live_frame()

@@ -790,7 +790,10 @@ class RealtimePlayerBar(QFrame):
         except Exception:
             pass
 
-    def _on_ac_store_changed(self, cfg) -> None:
+    def _on_ac_store_changed(self, cfg=None) -> None:
+        if cfg is None:
+            import anti_copy_ui
+            cfg = anti_copy_ui.get_store().get()
         update_ac_live_badge(self.ac_badge, bool(getattr(cfg, "enabled", False)))
 
     def add_right_widget(self, widget: QWidget) -> None:

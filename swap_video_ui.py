@@ -570,7 +570,7 @@ class SwapVideoPage(QWidget):
         )
         return anti_copy.get_preview_engine().next_time_skipping_cuts(plan, t)
 
-    def _on_anticopy_changed(self, _cfg) -> None:
+    def _on_anticopy_changed(self, _cfg=None) -> None:
         if 0 <= self.current_idx < len(self.items):
             self._render_live_at(self.player_bar.current_time)
 

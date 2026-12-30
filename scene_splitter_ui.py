@@ -459,7 +459,7 @@ class SceneSplitterPage(QWidget):
         mapped_rel = anti_copy.get_preview_engine().next_time_skipping_cuts(plan, rel_t)
         return base + mapped_rel
 
-    def _on_anticopy_changed(self, _cfg) -> None:
+    def _on_anticopy_changed(self, _cfg=None) -> None:
         if 0 <= self.current_idx < len(self.items):
             self._render_live_after(self.player_bar.current_time)
 

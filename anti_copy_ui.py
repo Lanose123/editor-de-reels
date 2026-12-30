@@ -38,7 +38,7 @@ CONFIG_FILE = RAIZ / "anti_copy_config.json"
 
 
 class _AntiCopyStore(QObject):
-    changed = Signal()
+    changed = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -72,17 +72,17 @@ class _AntiCopyStore(QObject):
     def update(self, cfg: anti_copy.AntiCopyConfig) -> None:
         self._cfg = anti_copy.AntiCopyConfig.from_dict(cfg.to_dict())
         self._save()
-        self.changed.emit()
+        self.changed.emit(self.get())
 
     def set_live_preview(self, cfg: anti_copy.AntiCopyConfig) -> None:
         """Atualiza em memória e notifica previews em tempo real sem gravar em disco a cada arraste."""
         self._cfg = anti_copy.AntiCopyConfig.from_dict(cfg.to_dict())
-        self.changed.emit()
+        self.changed.emit(self.get())
 
     def set_enabled(self, enabled: bool) -> None:
         self._cfg.enabled = bool(enabled)
         self._save()
-        self.changed.emit()
+        self.changed.emit(self.get())
 
 
 _STORE: _AntiCopyStore | None = None
@@ -394,10 +394,10 @@ class AntiCopyControl(QWidget):
         get_store().changed.connect(self._sync_from_store)
         self._sync_from_store()
 
-    def _sync_from_store(self) -> None:
+    def _sync_from_store(self, cfg=None) -> None:
         self._syncing = True
         try:
-            cfg = get_store().get()
+            cfg = cfg if cfg is not None else get_store().get()
             self.btn_toggle.setChecked(cfg.enabled)
             if cfg.enabled:
                 self.btn_toggle.setText("🛡 Anti-Cópia: ON")
