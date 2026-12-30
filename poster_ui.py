@@ -120,7 +120,7 @@ class PosterPage(QWidget):
         # COLUNA ESQUERDA: Fila Unificada + Filtro por Conta + Edição
         # ==========================================================
         left = QFrame()
-        left.setMinimumWidth(260)
+        left.setMinimumWidth(215)
         left.setStyleSheet("QFrame { background: #161922; border: none; }")
         ll = QVBoxLayout(left)
         ll.setContentsMargins(10, 10, 10, 10)
@@ -285,7 +285,7 @@ class PosterPage(QWidget):
         right_scroll = QScrollArea()
         right_scroll.setWidgetResizable(True)
         right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        right_scroll.setMinimumWidth(260)
+        right_scroll.setMinimumWidth(230)
 
         right = QFrame()
         right.setStyleSheet("QFrame { background: #161922; border: none; }")
@@ -369,7 +369,7 @@ class PosterPage(QWidget):
 
         right_scroll.setWidget(right)
         split.addWidget(right_scroll)
-        split.setSizes([285, 455, 280])
+        split.setSizes([245, 455, 250])
         root.addWidget(split)
 
         if self.queue_file.exists():

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTextEdit,
@@ -99,7 +100,7 @@ class FlowAutomationPage(QWidget):
         # COLUNA ESQUERDA: Identidade Fixa + Fila de Referências
         # ==========================================================
         left = QFrame()
-        left.setMinimumWidth(270)
+        left.setMinimumWidth(215)
         left.setStyleSheet("QFrame { background: #161922; border: none; }")
         ll = QVBoxLayout(left)
         ll.setContentsMargins(10, 10, 10, 10)
@@ -229,8 +230,13 @@ class FlowAutomationPage(QWidget):
         # ==========================================================
         # DIREITA: Sessão Google Flow, Configs, Controles e Log
         # ==========================================================
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(235)
+        right_scroll.setStyleSheet("QScrollArea { background: #161922; border: none; }")
         right = QFrame()
-        right.setMinimumWidth(270)
         right.setStyleSheet("QFrame { background: #161922; border: none; }")
         rl = QVBoxLayout(right)
         rl.setContentsMargins(12, 12, 12, 12)
@@ -385,12 +391,14 @@ class FlowAutomationPage(QWidget):
         rl.addWidget(QLabel("Log de automação:"))
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(90)
         self.log_view.setMaximumBlockCount(250)
         self.log_view.setStyleSheet("font-family: monospace; font-size: 8.2pt; background: #0B0D12;")
         rl.addWidget(self.log_view, 1)
 
-        split.addWidget(right)
-        split.setSizes([280, 520, 290])
+        right_scroll.setWidget(right)
+        split.addWidget(right_scroll)
+        split.setSizes([240, 480, 270])
 
     @staticmethod
     def _make_slot_box(title: str) -> tuple[QFrame, QLabel]:
@@ -404,7 +412,7 @@ class FlowAutomationPage(QWidget):
         hdr.setStyleSheet("color: #CBD5E1; font-weight: 600; font-size: 8.3pt; border: none;")
         img = QLabel("—")
         img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        img.setMinimumSize(100, 175)
+        img.setMinimumSize(80, 130)
         img.setStyleSheet("color: #64748B; background: #0B0D12; border-radius: 8px; border: none;")
         bl.addWidget(hdr)
         bl.addWidget(img, 1)

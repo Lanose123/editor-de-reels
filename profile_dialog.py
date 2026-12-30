@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -104,9 +105,9 @@ class ProfilePage(QWidget):
         super().__init__(parent)
         self.profile: profiles.ModelProfile | None = None
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
 
         hdr = QHBoxLayout()
         self.lbl_title = QLabel("Perfil da Modelo")
@@ -115,7 +116,16 @@ class ProfilePage(QWidget):
         btn_switch = QPushButton("Trocar / Criar perfil…")
         btn_switch.clicked.connect(self._switch_profile)
         hdr.addWidget(btn_switch)
-        lay.addLayout(hdr)
+        outer.addLayout(hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 0, 6, 8)
+        lay.setSpacing(12)
 
         info_card, ic = ui_common.card("Informações da Modelo")
         self.name_edit = QLineEdit()
@@ -124,9 +134,11 @@ class ProfilePage(QWidget):
         self.style_edit.setPlaceholderText("Estilo / nicho (ex.: gótica, nerd, fitness)")
         self.notes_edit = QTextEdit()
         self.notes_edit.setPlaceholderText("Observações gerais da modelo…")
-        self.notes_edit.setMaximumHeight(70)
+        self.notes_edit.setMinimumHeight(74)
+        self.notes_edit.setMaximumHeight(110)
         btn_save = QPushButton("Salvar perfil")
         btn_save.setObjectName("primary")
+        btn_save.setMinimumHeight(34)
         btn_save.clicked.connect(self._save)
         ic.addWidget(QLabel("Nome"))
         ic.addWidget(self.name_edit)
@@ -139,28 +151,37 @@ class ProfilePage(QWidget):
 
         id_card, idc = ui_common.card("Identidade da Modelo (Google Flow / Face Swap)")
         id_row = QHBoxLayout()
+        id_row.setSpacing(16)
 
         sheet_col = QVBoxLayout()
+        sheet_col.setSpacing(6)
         self.lbl_sheet_thumb = QLabel("Sem Folha")
-        self.lbl_sheet_thumb.setFixedSize(90, 110)
+        self.lbl_sheet_thumb.setFixedSize(92, 114)
         self.lbl_sheet_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_sheet_thumb.setStyleSheet("background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 6px; color: #64748B;")
         self.lbl_sheet_name = QLabel("Folha (Character Sheet): —")
+        self.lbl_sheet_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_sheet_name.setWordWrap(True)
         self.lbl_sheet_name.setStyleSheet("color: #94A3B8; font-size: 8.5pt;")
         btn_sheet = QPushButton("📄 Escolher Folha…")
+        btn_sheet.setMinimumHeight(32)
         btn_sheet.clicked.connect(self._pick_sheet_photo)
         sheet_col.addWidget(self.lbl_sheet_thumb, 0, Qt.AlignmentFlag.AlignHCenter)
         sheet_col.addWidget(self.lbl_sheet_name)
         sheet_col.addWidget(btn_sheet)
 
         p34_col = QVBoxLayout()
+        p34_col.setSpacing(6)
         self.lbl_3x4_thumb = QLabel("Sem 3x4")
-        self.lbl_3x4_thumb.setFixedSize(90, 110)
+        self.lbl_3x4_thumb.setFixedSize(92, 114)
         self.lbl_3x4_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_3x4_thumb.setStyleSheet("background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 6px; color: #64748B;")
         self.lbl_3x4_name = QLabel("Foto 3x4: —")
+        self.lbl_3x4_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_3x4_name.setWordWrap(True)
         self.lbl_3x4_name.setStyleSheet("color: #94A3B8; font-size: 8.5pt;")
         btn_3x4 = QPushButton("🪪 Escolher Foto 3x4…")
+        btn_3x4.setMinimumHeight(32)
         btn_3x4.clicked.connect(self._pick_3x4_photo)
         p34_col.addWidget(self.lbl_3x4_thumb, 0, Qt.AlignmentFlag.AlignHCenter)
         p34_col.addWidget(self.lbl_3x4_name)
@@ -172,7 +193,8 @@ class ProfilePage(QWidget):
 
         idc.addWidget(QLabel("Âncora fixa de identidade (Google Flow — inglês, opcional)"))
         self.identity_prompt_edit = QTextEdit()
-        self.identity_prompt_edit.setMaximumHeight(64)
+        self.identity_prompt_edit.setMinimumHeight(68)
+        self.identity_prompt_edit.setMaximumHeight(104)
         self.identity_prompt_edit.setPlaceholderText(
             "Ex.: long wavy red hair, mandala tattoo below chest, slender athletic build, natural skin texture…"
         )
@@ -180,9 +202,11 @@ class ProfilePage(QWidget):
         lay.addWidget(id_card)
 
         lists_row = QHBoxLayout()
+        lists_row.setSpacing(12)
 
         p_card, pc = ui_common.card("Fotos anexadas da modelo")
         self.photos_list = QListWidget()
+        self.photos_list.setMinimumHeight(140)
         p_btns = QHBoxLayout()
         btn_add_p = QPushButton("+ Anexar fotos")
         btn_add_p.clicked.connect(self._add_photos)
@@ -196,6 +220,7 @@ class ProfilePage(QWidget):
 
         a_card, ac = ui_common.card("Áudios da modelo")
         self.audios_list = QListWidget()
+        self.audios_list.setMinimumHeight(140)
         a_btns = QHBoxLayout()
         btn_add_a = QPushButton("+ Anexar áudios")
         btn_add_a.clicked.connect(self._add_audios)
@@ -208,6 +233,9 @@ class ProfilePage(QWidget):
         lists_row.addWidget(a_card, 1)
 
         lay.addLayout(lists_row, 1)
+        lay.addStretch(1)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
 
     @staticmethod
     def _set_thumb(lbl: QLabel, path: str, empty_txt: str) -> None:

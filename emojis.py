@@ -293,6 +293,8 @@ def match(crop_rgba: np.ndarray, emoji_font) -> tuple[str, float] | None:
     bank = _bank(emoji_font)
     if not bank:
         return None
+    import numpy as np  # import tardio: o módulo carrega sem NumPy
+
     shape, colors, hues = _features(crop_rgba)
     best, best_d = None, 1e9
     for e, (sh2, c2, hu2) in bank.items():

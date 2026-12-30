@@ -37,6 +37,8 @@ EVENT_PROGRESSO_TAREFA = "progresso_tarefa"
 EVENT_CANCELAMENTO_SOLICITADO = "cancelamento_solicitado"
 EVENT_ENCERRAMENTO_APP = "encerramento_app"
 
+MAX_MEDIA_REFS = 2000
+
 CANONICAL_EVENTS = (
     EVENT_PERFIL_ALTERADO,
     EVENT_MIDIA_ANEXADA,
@@ -147,6 +149,7 @@ class IPCStore:
 
     def __init__(self, store_path: str | Path | None = None, *, root_dir: str | Path = RAIZ) -> None:
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self.root_dir = Path(root_dir).resolve()
         self.store_path = Path(store_path) if store_path is not None else DEFAULT_IPC_STORE_PATH
         self.active_profile_id: str = ""
@@ -168,6 +171,8 @@ class IPCStore:
                     continue
                 self.media_refs[ref.ref_id] = ref
                 added.append(ref)
+            while len(self.media_refs) > MAX_MEDIA_REFS:
+                del self.media_refs[next(iter(self.media_refs))]
         if persist and added:
             self.save()
         return added
@@ -199,6 +204,10 @@ class IPCStore:
             }
 
     def save(self) -> None:
+        with self._io_lock:
+            self._save_locked()
+
+    def _save_locked(self) -> None:
         with self._lock:
             payload = {
                 "schema_version": 1,

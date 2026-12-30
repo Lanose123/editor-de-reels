@@ -95,7 +95,7 @@ class SwapVideoPage(QWidget):
         # COLUNA ESQUERDA: Fontes + Fila de Troca
         # ==========================================================
         left = QFrame()
-        left.setMinimumWidth(260)
+        left.setMinimumWidth(200)
         left.setStyleSheet("QFrame { background: #161922; border: none; }")
         ll = QVBoxLayout(left)
         ll.setContentsMargins(10, 10, 10, 10)
@@ -225,7 +225,7 @@ class SwapVideoPage(QWidget):
         # ==========================================================
         right_scroll = QScrollArea()
         right_scroll.setWidgetResizable(True)
-        right_scroll.setMinimumWidth(270)
+        right_scroll.setMinimumWidth(235)
         right_scroll.setStyleSheet("QScrollArea { background: #161922; border: none; }")
         right = QFrame()
         right.setStyleSheet("QFrame { background: #161922; border: none; }")
@@ -360,7 +360,7 @@ class SwapVideoPage(QWidget):
 
         right_scroll.setWidget(right)
         split.addWidget(right_scroll)
-        split.setSizes([270, 520, 310])
+        split.setSizes([230, 500, 270])
 
     @staticmethod
     def _make_preview_box(title: str) -> tuple[QFrame, QLabel]:
@@ -374,7 +374,7 @@ class SwapVideoPage(QWidget):
         hdr.setStyleSheet("color: #CBD5E1; font-weight: 600; font-size: 8.8pt; border: none;")
         img = QLabel("—")
         img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        img.setMinimumSize(180, 310)
+        img.setMinimumSize(140, 220)
         img.setStyleSheet("color: #64748B; background: #0B0D12; border-radius: 8px; border: none;")
         bl.addWidget(hdr)
         bl.addWidget(img, 1)

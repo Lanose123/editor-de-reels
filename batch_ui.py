@@ -60,7 +60,7 @@ class DragPreviewLabel(QLabel):
         self.setMouseTracking(True)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(220, 390)
+        self.setMinimumSize(180, 320)
 
     def set_frame_pixmap(self, pix: QPixmap) -> None:
         self._raw_pix = pix
@@ -248,7 +248,7 @@ class BatchCreatePage(QWidget):
         # COLUNA ESQUERDA: Painel de Mídia (#161922)
         # ==========================================================
         left = QFrame()
-        left.setMinimumWidth(240)
+        left.setMinimumWidth(205)
         left.setStyleSheet("QFrame { background: #161922; border: none; }")
         ll = QVBoxLayout(left)
         ll.setContentsMargins(10, 10, 10, 10)
@@ -514,7 +514,7 @@ class BatchCreatePage(QWidget):
         # DIREITA: Inspetor (#161922) com Abas Segmented Pill
         # ==========================================================
         right = QFrame()
-        right.setMinimumWidth(260)
+        right.setMinimumWidth(235)
         right.setStyleSheet("QFrame { background: #161922; border: none; }")
         rl = QVBoxLayout(right)
         rl.setContentsMargins(12, 10, 12, 12)
@@ -525,13 +525,18 @@ class BatchCreatePage(QWidget):
         self.insp_tabs.tabBar().setExpanding(True)
         insp_tabs = self.insp_tabs
 
-        # Tab Texto
+        # Tab Texto (rolável para telas compactas)
+        t_scroll = QScrollArea()
+        t_scroll.setWidgetResizable(True)
+        t_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        t_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         t_tab = QWidget()
         tl = QVBoxLayout(t_tab)
-        tl.setContentsMargins(0, 12, 0, 0)
+        tl.setContentsMargins(0, 12, 4, 0)
         tl.setSpacing(10)
         tl.addWidget(QLabel("Texto do bloco selecionado"))
         self.txt_edit = QTextEdit()
+        self.txt_edit.setMinimumHeight(64)
         self.txt_edit.setMaximumHeight(96)
         self.txt_edit.textChanged.connect(self._on_text_edited)
         tl.addWidget(self.txt_edit)
@@ -554,7 +559,8 @@ class BatchCreatePage(QWidget):
         row_tb.addWidget(b_del_blk)
         tl.addLayout(row_tb)
         tl.addStretch(1)
-        insp_tabs.addTab(t_tab, "Texto")
+        t_scroll.setWidget(t_tab)
+        insp_tabs.addTab(t_scroll, "Texto")
 
         # Tab Foto HSL (rolável com todos os controles de photo_editor.py)
         p_scroll = QScrollArea()
@@ -595,10 +601,14 @@ class BatchCreatePage(QWidget):
         p_scroll.setWidget(p_tab)
         insp_tabs.addTab(p_scroll, "Foto HSL")
 
-        # Tab Exportar
+        # Tab Exportar (rolável para telas compactas)
+        e_scroll = QScrollArea()
+        e_scroll.setWidgetResizable(True)
+        e_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        e_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         e_tab = QWidget()
         el = QVBoxLayout(e_tab)
-        el.setContentsMargins(0, 12, 0, 0)
+        el.setContentsMargins(0, 12, 4, 0)
         el.setSpacing(10)
         el.addWidget(QLabel("Duração deste vídeo"))
         self.dur_mode = QComboBox()
@@ -624,7 +634,8 @@ class BatchCreatePage(QWidget):
         el.addSpacing(6)
         el.addWidget(b_apply_all)
         el.addStretch(1)
-        insp_tabs.addTab(e_tab, "Exportar")
+        e_scroll.setWidget(e_tab)
+        insp_tabs.addTab(e_scroll, "Exportar")
 
         rl.addWidget(insp_tabs, 1)
 
@@ -649,7 +660,7 @@ class BatchCreatePage(QWidget):
         rl.addLayout(exp_row)
 
         split.addWidget(right)
-        split.setSizes([270, 450, 290])
+        split.setSizes([235, 450, 265])
 
         for lw in (self.aud_list, self.cap_list, self.queue_list):
             lw.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1499,7 +1510,7 @@ class BatchCreatePage(QWidget):
         try:
             import app_bus
 
-            app_bus.get_bus().emit_cancel_requested("batch_export", source="criar_lote")
+            app_bus.get_bus().request_cancel("batch_export", source="criar_lote")
         except Exception:
             pass
 

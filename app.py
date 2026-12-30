@@ -619,7 +619,7 @@ class Main(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self._build_menubar()
-        self.setMinimumSize(960, 600)
+        self.setMinimumSize(860, 560)
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -681,7 +681,7 @@ class Main(QMainWindow):
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(8)
         left_wrap = QWidget()
-        left_wrap.setMinimumWidth(230)
+        left_wrap.setMinimumWidth(200)
         left_wrap.setMaximumWidth(360)
         left_wrap.setLayout(left_col)
         body.addWidget(left_wrap)
@@ -758,7 +758,7 @@ class Main(QMainWindow):
 
         # Center column: Previews + timeline + export
         center_wrap = QWidget()
-        center_wrap.setMinimumWidth(340)
+        center_wrap.setMinimumWidth(280)
         center_col = QVBoxLayout(center_wrap)
         center_col.setContentsMargins(0, 0, 0, 0)
         center_col.setSpacing(10)
@@ -847,14 +847,14 @@ class Main(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumWidth(330)
+        scroll.setMinimumWidth(260)
         scroll.setMaximumWidth(440)
         scroll.viewport().setStyleSheet("background: transparent;")
         body.addWidget(scroll)
         body.setStretchFactor(0, 1)
         body.setStretchFactor(1, 3)
         body.setStretchFactor(2, 1)
-        body.setSizes([270, 505, 350])
+        body.setSizes([235, 495, 310])
 
         self.settings_box = QWidget()
         self.settings_box.setEnabled(False)
@@ -1211,10 +1211,13 @@ class Main(QMainWindow):
             self.bus.emit_profile_changed(prof.id if prof is not None else "", profile=prof, source="app")
         if hasattr(self, "sb_profile_lbl"):
             if prof is not None:
-                st = f" • {prof.niche_style}" if prof.niche_style else ""
-                self.sb_profile_lbl.setText(f"👤 {prof.name}{st}")
+                name_short = prof.name if len(prof.name) <= 22 else (prof.name[:21] + "…")
+                self.sb_profile_lbl.setText(f"👤 {name_short}")
+                tip = f"{prof.name} — {prof.niche_style}" if prof.niche_style else prof.name
+                self.sb_profile_lbl.setToolTip(tip)
             else:
                 self.sb_profile_lbl.setText("👤 Sem perfil ativo")
+                self.sb_profile_lbl.setToolTip("Nenhum perfil de modelo selecionado")
         if hasattr(self, "sb_profile_combo"):
             self._refresh_sidebar_profiles(active_id=prof.id if prof is not None else "")
 
@@ -1226,8 +1229,10 @@ class Main(QMainWindow):
         self.sb_profile_combo.addItem("Sem perfil ativo", "")
         profs = _profiles.list_profiles()
         for p in profs:
-            lbl = f"{p.name} ({p.niche_style})" if p.niche_style else p.name
-            self.sb_profile_combo.addItem(lbl, p.id)
+            self.sb_profile_combo.addItem(p.name, p.id)
+            row_idx = self.sb_profile_combo.count() - 1
+            tip = f"{p.name} ({p.niche_style})" if p.niche_style else p.name
+            self.sb_profile_combo.setItemData(row_idx, tip, Qt.ItemDataRole.ToolTipRole)
         self.sb_profile_combo.addItem("+ Gerenciar / Criar perfil…", "__manage__")
         idx = self.sb_profile_combo.findData(active_id)
         self.sb_profile_combo.setCurrentIndex(idx if idx >= 0 else 0)
@@ -1258,9 +1263,22 @@ class Main(QMainWindow):
         sb = QFrame()
         sb.setObjectName("sidebar")
         sb.setFixedWidth(196)
-        lay = QVBoxLayout(sb)
+        sb_outer = QVBoxLayout(sb)
+        sb_outer.setContentsMargins(0, 0, 0, 0)
+        sb_outer.setSpacing(0)
+
+        sb_scroll = QScrollArea()
+        sb_scroll.setWidgetResizable(True)
+        sb_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        sb_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sb_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        sb_scroll.viewport().setStyleSheet("background: transparent;")
+
+        sb_inner = QWidget()
+        sb_inner.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(sb_inner)
         lay.setContentsMargins(12, 14, 12, 12)
-        lay.setSpacing(8)
+        lay.setSpacing(7)
 
         brand_row = QHBoxLayout()
         logo = QLabel("▶")
@@ -1283,9 +1301,10 @@ class Main(QMainWindow):
         self.sb_profile_lbl = QLabel("👤 Sem perfil ativo")
         self.sb_profile_lbl.setStyleSheet(
             "background: #0B0D12; border: 1px solid #2A2F3D; border-radius: 8px; "
-            "color: #93C5FD; font-size: 8.5pt; font-weight: 600; padding: 5px 8px;"
+            "color: #93C5FD; font-size: 8.5pt; font-weight: 600; padding: 6px 8px;"
         )
-        self.sb_profile_lbl.setWordWrap(True)
+        self.sb_profile_lbl.setWordWrap(False)
+        self.sb_profile_lbl.setMinimumHeight(28)
         lay.addWidget(self.sb_profile_lbl)
 
         self.sb_profile_combo = QComboBox()
@@ -1359,6 +1378,9 @@ class Main(QMainWindow):
         credit.setStyleSheet("font-size: 8.5pt;")
         credit.setWordWrap(True)
         lay.addWidget(credit)
+
+        sb_scroll.setWidget(sb_inner)
+        sb_outer.addWidget(sb_scroll)
         return sb
 
     def open_log_viewer(self) -> None:
